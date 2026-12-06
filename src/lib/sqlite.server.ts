@@ -1,5 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 
@@ -27,7 +28,10 @@ export type LocalRow = Record<string, any> & {
 };
 export type LocalFilter = { column: string; op: "eq" | "neq"; value: unknown };
 
-const databasePath = process.env["CIVICSYNC_SQLITE_PATH"] || join(process.cwd(), "data", "civicsync.sqlite");
+// Vercel functions can only write to /tmp, and that storage is temporary.
+// Keep the local development default, while allowing an explicit path override.
+const databasePath = process.env["CIVICSYNC_SQLITE_PATH"] ||
+  (process.env["VERCEL"] ? join(tmpdir(), "civicsync.sqlite") : join(process.cwd(), "data", "civicsync.sqlite"));
 mkdirSync(dirname(databasePath), { recursive: true });
 const db = new DatabaseSync(databasePath);
 db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");

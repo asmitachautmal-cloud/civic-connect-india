@@ -109,6 +109,16 @@ npm run dev
 
 The local database is created on first server request at `data/civicsync.sqlite`. Set `CIVICSYNC_SQLITE_PATH` to use a different writable path. Back up the database file if you need to retain prototype data. No separate database server or migration command is currently defined.
 
+## Deploy to Vercel
+
+The repository includes a Vercel framework setting and a Nitro Vercel preset. Import the GitHub repository into Vercel and keep the project root set to the repository root. Vercel can detect the TanStack Start build; leave the Build Command, Install Command, and Output Directory at their detected defaults. Set the project's Node.js version to **22.x** (Project Settings → General → Node.js Version), since the server uses Node's built-in `node:sqlite` module.
+
+In Project Settings → Environment Variables, add `GEMINI_API_KEY` if you want Gemini-powered image analysis and assistant features. Manual reporting works without it. Do not prefix this secret with `VITE_`. Apply it to Production and Preview as needed, then redeploy after changing environment variables. `CIVICSYNC_SQLITE_PATH` is optional; by default Vercel uses `/tmp/civicsync.sqlite` because function deployments cannot write to the project directory.
+
+The app should deploy and its server functions can run, but `/tmp` is temporary and isolated by function instance. Reports, rewards, and uploaded evidence can disappear or differ between instances and deployments. Use a shared durable database and object storage before relying on this deployment for persistent civic records. The current portal selector is also prototype-only and does not protect real user or authority data.
+
+After the first deployment, open the deployment URL and check the landing page, a nested route, and a server-backed flow. This is a deployment smoke check; this repository does not include an automated test suite.
+
 ## Environment variables
 
 | Variable | Required? | Description |
