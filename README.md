@@ -150,4 +150,13 @@ Contributor names have not been confirmed in this repository. Add contributor na
 
 ## License
 
-No license is included. The repository owner should select a license before reuse or redistribution terms are stated.
+No license is included. The repository owner should select a license before reuse or redistribution terms are stated.  
+---
+
+<div align="center">
+
+## Every Voice Matters.
+
+<img src="screenshots/civicpulse-closing-banner.png" width="100%" alt="CivicPulse - Every Voice Matters"/>
+
+</div>
