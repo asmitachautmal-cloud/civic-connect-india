@@ -1,8 +1,17 @@
-# CivicSync
+# CivicPulse
+<p align="center">
+  <img src="screenshots/civicpulse-closing-banner.png" width="100%" alt="CivicPulse - Every Voice Matters"/>
+</p>
 
-**CivicSync** is a civic issue reporting and resolution prototype. The application is branded **CivicPulse AI** in its interface. Citizens can report local infrastructure issues, review AI-assisted analysis, track municipal action, and support reports that describe an issue already on record.
+<p align="center">
+  <strong>AI-Powered Civic Engagement & Issue Resolution Platform</strong>
+</p>
 
-> This repository is a hackathon and portfolio prototype. Portal selection is a demo convenience, not production authentication or authorization. Local SQLite storage is not durable across typical serverless deployments.
+<p align="center">
+  Building cleaner, safer and more accountable communities together.
+</p>
+
+---
 
 ## Problem
 
@@ -36,7 +45,39 @@ CivicSync brings citizen reports and authority actions into a shared workflow. I
 
 ## Screenshots
 
-No screenshots are included yet. Add genuine captures of the running application to [`screenshots/`](screenshots/README.md); the screenshot guide lists useful views and naming suggestions. Do not use mockups or generated images as product screenshots.
+
+## Application Preview
+
+<p align="center">
+  <img src="screenshots/dashboard.png" width="90%" alt="CivicPulse Dashboard"/>
+  <br/>
+  <em>Citizen Dashboard</em>
+</p>
+
+<p align="center">
+  <img src="screenshots/report-complaint.png" width="90%" alt="Complaint Reporting"/>
+  <br/>
+  <em>AI-Assisted Complaint Reporting</em>
+</p>
+
+<p align="center">
+  <img src="screenshots/community-support.png" width="90%" alt="Community Support"/>
+  <br/>
+  <em>Community Participation</em>
+</p>
+
+<p align="center">
+  <img src="screenshots/complaint-map.png" width="90%" alt="Civic Issue Map"/>
+  <br/>
+  <em>Geographical Issue Tracking</em>
+</p>
+
+<p align="center">
+  <img src="screenshots/admin-dashboard.png" width="90%" alt="Authority Dashboard"/>
+  <br/>
+  <em>Authority Management Portal</em>
+</p>
+
 
 ## Citizen-to-authority workflow
 
@@ -155,8 +196,7 @@ No license is included. The repository owner should select a license before reus
 
 <div align="center">
 
-## Every Voice Matters.
 
-<img src="screenshots/civicpulse-closing-banner.png" width="100%" alt="CivicPulse - Every Voice Matters"/>
+
 
 </div>
