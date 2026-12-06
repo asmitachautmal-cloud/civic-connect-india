@@ -1,6 +1,6 @@
 # CivicPulse
 <p align="center">
-  <img src="screenshots/civicpulse-closing-banner.png" width="100%" alt="CivicPulse - Every Voice Matters"/>
+  <img src="screenshots/civicpulse-opening-banner.png" width="100%" alt="CivicPulse - Opening Banner"/>
 </p>
 
 <p align="center">
