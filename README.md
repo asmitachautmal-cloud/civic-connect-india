@@ -48,36 +48,19 @@ CivicSync brings citizen reports and authority actions into a shared workflow. I
 
 ## Application Preview
 
-<p align="center">
-  <img src="screenshots/dashboard.png" width="90%" alt="CivicPulse Dashboard"/>
-  <br/>
-  <em>Citizen Dashboard</em>
-</p>
+## Application Preview
+
+### Citizen Dashboard
 
 <p align="center">
-  <img src="screenshots/report-complaint.png" width="90%" alt="Complaint Reporting"/>
-  <br/>
-  <em>AI-Assisted Complaint Reporting</em>
+  <img src="screenshots/civicpulse-dashboard.png" width="100%" alt="CivicPulse Citizen Dashboard"/>
 </p>
+
+### Closing Banner
 
 <p align="center">
-  <img src="screenshots/community-support.png" width="90%" alt="Community Support"/>
-  <br/>
-  <em>Community Participation</em>
+  <img src="screenshots/civicpulse-closing-banner.png" width="100%" alt="CivicPulse Closing Banner"/>
 </p>
-
-<p align="center">
-  <img src="screenshots/complaint-map.png" width="90%" alt="Civic Issue Map"/>
-  <br/>
-  <em>Geographical Issue Tracking</em>
-</p>
-
-<p align="center">
-  <img src="screenshots/admin-dashboard.png" width="90%" alt="Authority Dashboard"/>
-  <br/>
-  <em>Authority Management Portal</em>
-</p>
-
 
 ## Citizen-to-authority workflow
 
