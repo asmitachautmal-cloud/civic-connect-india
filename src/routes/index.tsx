@@ -126,7 +126,7 @@ function Index() {
           {/* Citizen Card - Saffron Theme */}
           <motion.div variants={itemVariants} className="h-full">
             <Link
-              to="/auth"
+              to="/dashboard"
               className="group relative flex h-full flex-col overflow-hidden rounded-3xl border border-border/50 bg-card p-8 shadow-sm transition-all hover:-translate-y-1.5 hover:border-[#FF9933]/40 hover:shadow-xl hover:shadow-[#FF9933]/5"
             >
               <div className="flex-1">
@@ -156,7 +156,7 @@ function Index() {
           {/* Authority Card - Green Theme */}
           <motion.div variants={itemVariants} className="h-full">
             <Link
-              to="/admin-login"
+              to="/admin/queue"
               className="group relative flex h-full flex-col overflow-hidden rounded-3xl bg-foreground p-8 text-background shadow-lg transition-all hover:-translate-y-1.5 hover:shadow-2xl hover:shadow-[#138808]/20"
             >
               <div className="absolute inset-0 bg-gradient-to-br from-[#138808]/10 to-transparent opacity-0 transition-opacity group-hover:opacity-100" />
@@ -199,15 +199,6 @@ function Index() {
               <ShieldCheck className="h-4 w-4 text-[#FF9933]" />
               Independent non-governmental service
             </span>
-            <Button
-              asChild
-              variant="link"
-              className="h-auto p-0 font-medium text-foreground hover:no-underline"
-            >
-              <Link to="/auth" className="flex items-center gap-1">
-                Already have an account? Sign in <ArrowRight className="h-3 w-3" />
-              </Link>
-            </Button>
           </div>
         </motion.div>
       </section>

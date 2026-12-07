@@ -243,7 +243,7 @@ function combinedIntegrity(
 }
 
 export const analyzeIssueImage = createServerFn({ method: "POST" })
-  .inputValidator((input: unknown) => AnalyzeInput.parse(input))
+  .validator((input: unknown) => AnalyzeInput.parse(input))
   .handler(async ({ data }): Promise<IssueAnalysis> => {
     const { mimeType, base64Data } = parseDataUrl(data.imageDataUrl);
 
@@ -282,7 +282,7 @@ export type ResolutionAssessment = {
 };
 
 export const assessResolution = createServerFn({ method: "POST" })
-  .inputValidator((input: unknown) => AssessInput.parse(input))
+  .validator((input: unknown) => AssessInput.parse(input))
   .handler(async ({ data }): Promise<ResolutionAssessment> => {
     const beforeParsed = parseDataUrl(data.beforeDataUrl);
     const afterParsed = parseDataUrl(data.afterDataUrl);
@@ -330,7 +330,7 @@ export type EmergencyAssessment = {
  * downgraded.
  */
 export const assessEmergency = createServerFn({ method: "POST" })
-  .inputValidator((input: unknown) => EmergencyInput.parse(input))
+  .validator((input: unknown) => EmergencyInput.parse(input))
   .handler(async ({ data }): Promise<EmergencyAssessment> => {
     const { mimeType, base64Data } = parseDataUrl(data.imageDataUrl);
 
@@ -375,7 +375,7 @@ export const assessEmergency = createServerFn({ method: "POST" })
   });
 
 export const askAssistant = createServerFn({ method: "POST" })
-  .inputValidator((input: unknown) => AssistInput.parse(input))
+  .validator((input: unknown) => AssistInput.parse(input))
   .handler(async ({ data }): Promise<{ answer: string }> => {
     const systemInstruction =
       "You are the CivicPulse assistant. Help citizens report and track civic issues on this platform. " +

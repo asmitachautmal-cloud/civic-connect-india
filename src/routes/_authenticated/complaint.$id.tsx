@@ -1,6 +1,7 @@
 import { createFileRoute, useParams } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
 import { Download, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -9,8 +10,16 @@ import { Textarea } from "@/components/ui/textarea";
 import { StatusBadge, SeverityBadge, PriorityPill } from "@/components/civic/badges";
 import { StoredImage } from "@/components/civic/StoredImage";
 import { CivicMap } from "@/components/civic/CivicMap";
-import { supabase } from "@/integrations/supabase/client";
-import { useAuth } from "@/lib/auth";
+import {
+  civicRewardsAction,
+  createCivicRecords,
+  deleteCivicRecords,
+  listCivicRecords,
+  updateCivicRecords,
+  verifyCitizenApproval,
+  rejectCitizenApproval,
+} from "@/lib/civic-data.functions";
+import { usePortal } from "@/lib/portal";
 import { computePriority } from "@/lib/priority";
 import { downloadComplaintReceipt } from "@/lib/receipt";
 import { compressImage, uploadImage, validateImage } from "@/lib/storage";
@@ -45,81 +54,52 @@ export const Route = createFileRoute("/_authenticated/complaint/$id")({
 
 function ComplaintPage() {
   const { id } = useParams({ from: "/_authenticated/complaint/$id" });
-  const { user, fullName } = useAuth();
+  const { user, fullName } = usePortal();
   const queryClient = useQueryClient();
+  const readRecords = useServerFn(listCivicRecords);
+  const createRecords = useServerFn(createCivicRecords);
+  const updateRecords = useServerFn(updateCivicRecords);
+  const deleteRecords = useServerFn(deleteCivicRecords);
+  const rewardAction = useServerFn(civicRewardsAction);
+  const approveByOtp = useServerFn(verifyCitizenApproval);
+  const rejectResolution = useServerFn(rejectCitizenApproval);
   const [downloading, setDownloading] = useState(false);
   const [reopenMode, setReopenMode] = useState(false);
   const [reopenReason, setReopenReason] = useState("");
   const [reopenPhoto, setReopenPhoto] = useState<File | null>(null);
   const [verifying, setVerifying] = useState(false);
+  const [approvalOtp, setApprovalOtp] = useState("");
 
   const query = useQuery({
     queryKey: ["complaint", id],
     queryFn: async () => {
-      const [complaint, images, history, evidence, support, verifications, analyses] =
-        await Promise.all([
-          supabase.from("complaints").select("*").eq("id", id).maybeSingle(),
-          supabase.from("complaint_images").select("*").eq("complaint_id", id),
-          supabase.from("status_history").select("*").eq("complaint_id", id).order("created_at"),
-          supabase
-            .from("resolution_evidence")
-            .select("*")
-            .eq("complaint_id", id)
-            .order("created_at"),
-          supabase.from("community_support").select("user_id").eq("complaint_id", id),
-          supabase.from("citizen_verifications").select("*").eq("complaint_id", id),
-          supabase.from("ai_analyses").select("kind, risk, raw").eq("complaint_id", id),
-        ]);
-      if (complaint.error) throw new Error(complaint.error.message);
-      const voiceUrl = complaint.data?.voice_note_url
-        ? await resolveImageUrl(complaint.data.voice_note_url)
+      const filters = [{ column: "complaint_id", op: "eq" as const, value: id }];
+      const [complaints, images, history, evidence, support, verifications, analyses] = await Promise.all([
+        readRecords({ data: { table: "complaints", filters: [{ column: "id", op: "eq", value: id }], limit: 1 } }),
+        readRecords({ data: { table: "complaint_images", filters } }),
+        readRecords({ data: { table: "status_history", filters, orderBy: "created_at" } }),
+        readRecords({ data: { table: "resolution_evidence", filters, orderBy: "created_at" } }),
+        readRecords({ data: { table: "community_support", filters } }),
+        readRecords({ data: { table: "citizen_verifications", filters } }),
+        readRecords({ data: { table: "ai_analyses", filters } }),
+      ]);
+      const complaint = complaints[0] ?? null;
+      const voiceUrl = complaint?.voice_note_url
+        ? await resolveImageUrl(complaint.voice_note_url)
         : null;
       return {
-        complaint: complaint.data,
+        complaint,
         voiceUrl,
-        images: images.data ?? [],
-        history: history.data ?? [],
-        evidence: evidence.data ?? [],
-        support: support.data ?? [],
-        verifications: verifications.data ?? [],
-        analyses: analyses.data ?? [],
+        images,
+        history,
+        evidence,
+        support,
+        verifications,
+        analyses,
       };
     },
+    refetchInterval: 5_000,
   });
-
-  useEffect(() => {
-    const channel = supabase
-      .channel(`complaint-sync-${id}`)
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "complaints", filter: `id=eq.${id}` },
-        () => void queryClient.invalidateQueries({ queryKey: ["complaint", id] }),
-      )
-      .on(
-        "postgres_changes",
-        {
-          event: "*",
-          schema: "public",
-          table: "complaint_images",
-          filter: `complaint_id=eq.${id}`,
-        },
-        () => void queryClient.invalidateQueries({ queryKey: ["complaint", id] }),
-      )
-      .on(
-        "postgres_changes",
-        {
-          event: "*",
-          schema: "public",
-          table: "resolution_evidence",
-          filter: `complaint_id=eq.${id}`,
-        },
-        () => void queryClient.invalidateQueries({ queryKey: ["complaint", id] }),
-      )
-      .subscribe();
-    return () => {
-      void supabase.removeChannel(channel);
-    };
-  }, [id, queryClient]);
 
   const data = query.data;
   const complaint = data?.complaint;
@@ -131,10 +111,12 @@ function ComplaintPage() {
   const priority = computePriority({
     severity: complaint.severity as Severity,
     category: complaint.category,
+    risk: complaint.emergency_assessment?.risk,
     address: complaint.address,
     description: complaint.description,
     supportCount: complaint.support_count,
     createdAt: complaint.created_at,
+    reopenCount: complaint.reopen_count,
   });
   const before = data?.images.find((i) => i.kind === "BEFORE")?.image_url;
   const latestEvidence = data?.evidence.at(-1);
@@ -181,47 +163,48 @@ function ComplaintPage() {
   }
 
   async function toggleSupport() {
-    if (!user) return;
     if (supported) {
-      await supabase
-        .from("community_support")
-        .delete()
-        .eq("complaint_id", id)
-        .eq("user_id", user.id);
+      await deleteRecords({
+        data: { table: "community_support", filters: [
+          { column: "complaint_id", op: "eq", value: id },
+          { column: "user_id", op: "eq", value: user.id },
+        ] },
+      });
     } else {
-      const { error } = await supabase
-        .from("community_support")
-        .insert({ complaint_id: id, user_id: user.id });
-      if (error) toast.error(error.message);
-      else {
-        const rewardsDb = supabase as unknown as {
-          rpc: (
-            name: string,
-            args: Record<string, unknown>,
-          ) => Promise<{ data: unknown; error: { message: string } | null }>;
-        };
-        const { data: rewardResult } = await rewardsDb.rpc("award_civic_points", {
-          _action: "GENUINE_SUPPORT",
-          _complaint_id: id,
-        });
-        const reward = Array.isArray(rewardResult)
-          ? rewardResult[0]
-          : (rewardResult as { awarded?: number } | null);
-        if (reward?.awarded)
-          toast.success(`+${reward.awarded} CivicPoints for supporting this report.`);
+      try {
+        await createRecords({ data: { table: "community_support", values: { complaint_id: id, user_id: user.id } } });
+        const rewardResult = await rewardAction({
+          data: { action: "award", input: { user_id: user.id, action: "GENUINE_SUPPORT", complaint_id: id } },
+        }) as { awarded?: number };
+        if (rewardResult.awarded) toast.success(`+${rewardResult.awarded} CivicPoints for supporting this report.`);
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "Could not support this report.");
       }
     }
     void queryClient.invalidateQueries({ queryKey: ["complaint", id] });
   }
 
   async function verify(isVerified: boolean) {
-    if (!user) return;
     if (!isVerified && !reopenReason.trim()) {
       toast.error("Tell the municipal team what still needs attention.");
       return;
     }
     setVerifying(true);
     try {
+      if (isVerified) {
+        await approveByOtp({ data: { complaintId: id, citizenId: user.id, otp: approvalOtp.trim() } });
+        setApprovalOtp("");
+        toast.success("Resolution approved. The complaint is now closed.");
+        void queryClient.invalidateQueries({ queryKey: ["complaint", id] });
+        return;
+      }
+      if (complaint.status === "AWAITING_CITIZEN_APPROVAL") {
+        await rejectResolution({ data: { complaintId: id, citizenId: user.id, reason: reopenReason.trim() } });
+        toast.success("Resolution rejected. The complaint is open for further action.");
+        void queryClient.invalidateQueries({ queryKey: ["complaint", id] });
+        setReopenMode(false); setReopenReason("");
+        return;
+      }
       let evidenceUrl: string | undefined;
       if (!isVerified && reopenPhoto) {
         const problem = validateImage(reopenPhoto);
@@ -232,40 +215,25 @@ function ComplaintPage() {
           await compressImage(reopenPhoto),
         );
       }
-      const { error } = await supabase.from("citizen_verifications").insert({
-        complaint_id: id,
-        user_id: user.id,
-        is_verified: isVerified,
-        reason: isVerified ? "Citizen confirmed the fix" : "Citizen reported the issue persists",
-        comment: isVerified ? "" : reopenReason.trim(),
-        evidence_url: evidenceUrl ?? null,
+      await createRecords({
+        data: { table: "citizen_verifications", values: {
+          complaint_id: id,
+          user_id: user.id,
+          is_verified: isVerified,
+          reason: isVerified ? "Citizen confirmed the fix" : "Citizen reported the issue persists",
+          comment: isVerified ? "" : reopenReason.trim(),
+          evidence_url: evidenceUrl ?? null,
+        } },
       });
-      if (error) {
-        toast.error(error.message);
-        return;
-      }
-      const { error: statusError } = await supabase
-        .from("complaints")
-        .update({ status: isVerified ? "RESOLVED" : "REOPENED" })
-        .eq("id", id);
-      if (statusError) toast.error(statusError.message);
-      else toast.success(isVerified ? "Thanks for confirming the fix." : "Report reopened.");
-      if (isVerified && !statusError) {
-        const rewardsDb = supabase as unknown as {
-          rpc: (
-            name: string,
-            args: Record<string, unknown>,
-          ) => Promise<{ data: unknown; error: { message: string } | null }>;
-        };
-        const { data: rewardResult } = await rewardsDb.rpc("award_civic_points", {
-          _action: "RESOLUTION_VERIFICATION",
-          _complaint_id: id,
-        });
-        const reward = Array.isArray(rewardResult)
-          ? rewardResult[0]
-          : (rewardResult as { awarded?: number } | null);
-        if (reward?.awarded)
-          toast.success(`+${reward.awarded} CivicPoints for completing verification.`);
+      await updateRecords({
+        data: { table: "complaints", filters: [{ column: "id", op: "eq", value: id }], values: { status: isVerified ? "RESOLVED" : "REOPENED" } },
+      });
+      toast.success(isVerified ? "Thanks for confirming the fix." : "Report reopened.");
+      if (isVerified) {
+        const rewardResult = await rewardAction({
+          data: { action: "award", input: { user_id: user.id, action: "RESOLUTION_VERIFICATION", complaint_id: id } },
+        }) as { awarded?: number };
+        if (rewardResult.awarded) toast.success(`+${rewardResult.awarded} CivicPoints for completing verification.`);
       }
       void queryClient.invalidateQueries({ queryKey: ["complaint", id] });
       setReopenMode(false);
@@ -473,12 +441,14 @@ function ComplaintPage() {
             {supported ? "Remove support" : "Support this report"} ({complaint.support_count})
           </Button>
         ) : null}
-        {isOwner && complaint.status === "CITIZEN_VERIFICATION" ? (
+        {isOwner && ["CITIZEN_VERIFICATION", "AWAITING_CITIZEN_APPROVAL"].includes(complaint.status) ? (
           <section className="w-full civic-panel-soft">
-            <h2 className="text-xl font-bold">Has this issue actually been resolved?</h2>
+            <h2 className="text-xl font-bold">Citizen resolution approval</h2>
+            {complaint.status === "AWAITING_CITIZEN_APPROVAL" ? <p className="mt-2 text-sm text-muted-foreground">Work evidence is available above. The complaint remains open until you enter the OTP sent to your registered mobile number.</p> : <p className="mt-2 text-sm text-muted-foreground">Review the evidence. Ask the authority to resubmit using the citizen approval flow if this older report has no OTP.</p>}
             {!reopenMode ? (
               <div className="mt-4 flex flex-wrap gap-3">
-                <Button disabled={verifying} onClick={() => void verify(true)}>
+                <Input aria-label="Six digit SMS OTP" inputMode="numeric" autoComplete="one-time-code" maxLength={6} placeholder="Enter SMS OTP" value={approvalOtp} onChange={(event) => setApprovalOtp(event.target.value.replace(/\D/g, "").slice(0, 6))} />
+                <Button disabled={verifying || approvalOtp.length !== 6 || complaint.status !== "AWAITING_CITIZEN_APPROVAL"} onClick={() => void verify(true)}>
                   YES — CONFIRM RESOLUTION
                 </Button>
                 <Button variant="destructive" onClick={() => setReopenMode(true)}>
@@ -536,3 +506,8 @@ function ComplaintPage() {
     </div>
   );
 }
+
+
+
+
+

@@ -1,3 +1,14 @@
+/** Normalize common Indian mobile input to E.164; retain valid international E.164 numbers. */
+export function normalizeMobileNumber(value: string): string {
+  const raw = value.trim();
+  const digits = raw.replace(/\D/g, "");
+  if (/^[6-9]\d{9}$/.test(digits)) return `+91${digits}`;
+  if (/^0[6-9]\d{9}$/.test(digits)) return `+91${digits.slice(1)}`;
+  if (/^91[6-9]\d{9}$/.test(digits)) return `+${digits}`;
+  if (/^0091[6-9]\d{9}$/.test(digits)) return `+${digits.slice(2)}`;
+  if (raw.startsWith("+") && /^[1-9]\d{7,14}$/.test(digits)) return `+${digits}`;
+  return "";
+}
 export const CATEGORIES = [
   "POTHOLE",
   "GARBAGE",
@@ -46,6 +57,8 @@ export const STATUSES = [
   "IN_PROGRESS",
   "RESOLUTION_SUBMITTED",
   "CITIZEN_VERIFICATION",
+  "AWAITING_CITIZEN_APPROVAL",
+  "CLOSED",
   "RESOLVED",
   "REOPENED",
   "ESCALATED",
@@ -59,6 +72,8 @@ export const STATUS_LABELS: Record<Status, string> = {
   IN_PROGRESS: "Work In Progress",
   RESOLUTION_SUBMITTED: "Resolution Submitted",
   CITIZEN_VERIFICATION: "Awaiting Your Verification",
+  AWAITING_CITIZEN_APPROVAL: "Awaiting Citizen Approval",
+  CLOSED: "Closed — Citizen Approved",
   RESOLVED: "Resolved",
   REOPENED: "Reopened",
   ESCALATED: "Escalated",
@@ -72,7 +87,8 @@ export const TIMELINE_STEPS: { status: Status; label: string }[] = [
   { status: "IN_PROGRESS", label: "Work In Progress" },
   { status: "RESOLUTION_SUBMITTED", label: "Resolution Evidence" },
   { status: "CITIZEN_VERIFICATION", label: "Citizen Verification" },
-  { status: "RESOLVED", label: "Resolved" },
+  { status: "AWAITING_CITIZEN_APPROVAL", label: "Awaiting Citizen Approval" },
+  { status: "CLOSED", label: "Closed by Citizen OTP" },
 ];
 
 export const ACTIVE_STATUSES: Status[] = [
@@ -82,12 +98,14 @@ export const ACTIVE_STATUSES: Status[] = [
   "IN_PROGRESS",
   "RESOLUTION_SUBMITTED",
   "CITIZEN_VERIFICATION",
+  "AWAITING_CITIZEN_APPROVAL",
   "REOPENED",
   "ESCALATED",
 ];
 
 export function statusTone(status: Status): "neutral" | "info" | "warn" | "success" | "danger" {
   switch (status) {
+    case "CLOSED":
     case "RESOLVED":
       return "success";
     case "REOPENED":
@@ -96,6 +114,7 @@ export function statusTone(status: Status): "neutral" | "info" | "warn" | "succe
     case "IN_PROGRESS":
     case "ASSIGNED":
       return "info";
+    case "AWAITING_CITIZEN_APPROVAL":
     case "CITIZEN_VERIFICATION":
     case "RESOLUTION_SUBMITTED":
       return "warn";
@@ -119,7 +138,7 @@ export function severityTone(severity: Severity): "neutral" | "info" | "warn" | 
 
 /** Marker colour used on every map. */
 export function markerColor(status: Status, severity: Severity): string {
-  if (status === "RESOLVED") return "#1f9254";
+  if (status === "CLOSED" || status === "RESOLVED") return "#1f9254";
   if (status === "IN_PROGRESS" || status === "ASSIGNED" || status === "RESOLUTION_SUBMITTED")
     return "#2563eb";
   if (severity === "CRITICAL" || severity === "HIGH") return "#dc2626";
@@ -160,3 +179,9 @@ export function formatDateTime(value: string): string {
     minute: "2-digit",
   });
 }
+
+
+
+
+
+

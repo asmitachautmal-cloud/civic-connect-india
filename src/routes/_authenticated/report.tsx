@@ -1,4 +1,4 @@
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
@@ -15,35 +15,49 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { CivicMap } from "@/components/civic/CivicMap";
+import { StoredImage } from "@/components/civic/StoredImage";
 import { Chip } from "@/components/civic/badges";
-import { supabase } from "@/integrations/supabase/client";
-import { useAuth } from "@/lib/auth";
+import {
+  civicRewardsAction,
+  createCivicRecords,
+  listCivicRecords,
+  updateCivicRecords,
+} from "@/lib/civic-data.functions";
+import { usePortal } from "@/lib/portal";
 import { analyzeIssueImage, assessEmergency } from "@/lib/ai.functions";
 import type { EmergencyAssessment, ReportIntegrity } from "@/lib/ai.functions";
 import { blobToDataUrl, compressImage, uploadImage, validateImage } from "@/lib/storage";
 import {
+  normalizeMobileNumber,
   CATEGORIES,
   CATEGORY_DEPARTMENT,
   CATEGORY_LABELS,
   SEVERITIES,
   distanceMeters,
   formatDistance,
+  formatDate,
   type Category,
   type Severity,
 } from "@/lib/civic";
 import { computePriority } from "@/lib/priority";
-import { findSimilarImage, readImageMetadata, type ImageMetadata } from "@/lib/image-forensics";
+import {
+  assessImageAuthenticity,
+  findSimilarImage,
+  readImageMetadata,
+  type AuthenticityAssessment,
+  type ImageMetadata,
+} from "@/lib/image-forensics";
 
 export const Route = createFileRoute("/_authenticated/report")({
   head: () => ({
     meta: [
-      { title: "Report a civic issue â€” CivicPulse AI" },
+      { title: "Report a civic issue — CivicPulse AI" },
       {
         name: "description",
         content:
           "Upload a photo, let AI classify the issue, pin the location and file a tracked civic report.",
       },
-      { property: "og:title", content: "Report a civic issue â€” CivicPulse AI" },
+      { property: "og:title", content: "Report a civic issue — CivicPulse AI" },
       { property: "og:description", content: "AI-assisted civic issue reporting in four steps." },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
@@ -53,6 +67,12 @@ export const Route = createFileRoute("/_authenticated/report")({
 });
 
 type Nearby = { id: string; display_id: string; title: string; distance: number };
+type DuplicateReport = {
+  id: string; display_id: string; title: string; description: string; address: string;
+  status: string; support_count: number; created_at: string; image_url?: string;
+  distance: number; reason: string; confidence: "strong" | "potential";
+  exactMatch: boolean;
+};
 
 function IntegrityNotice({ integrity }: { integrity: ReportIntegrity }) {
   const tone =
@@ -79,29 +99,60 @@ function IntegrityNotice({ integrity }: { integrity: ReportIntegrity }) {
   );
 }
 
+function AuthenticityNotice({ assessment }: { assessment: AuthenticityAssessment }) {
+  return (
+    <section className="rounded-xl border border-border bg-card p-4" aria-live="polite">
+      <p className="font-semibold">Image authenticity: {assessment.assessment}</p>
+      <p className="mt-1 text-sm text-muted-foreground">{assessment.explanation}</p>
+      <p className="mt-2 text-xs text-muted-foreground">
+        Issue relevance: {assessment.issueRelevance}.
+      </p>
+      <p className="mt-2 text-xs text-muted-foreground">
+        Metadata {assessment.metadataAvailable ? "available" : "not available"}. Missing metadata
+        alone is not a reason to suspect an image.
+      </p>
+      {assessment.duplicateMatches.map((match) => (
+        <p key={match.complaintId} className="mt-1 text-xs text-muted-foreground">
+          Similar evidence on complaint {match.complaintId} ({match.similarity}% perceptual-hash similarity).
+        </p>
+      ))}
+    </section>
+  );
+}
+
 function ReportPage() {
-  const { user } = useAuth();
+  const { user } = usePortal();
   const navigate = useNavigate();
   const analyze = useServerFn(analyzeIssueImage);
   const triage = useServerFn(assessEmergency);
+  const readRecords = useServerFn(listCivicRecords);
+  const createRecords = useServerFn(createCivicRecords);
+  const updateRecords = useServerFn(updateCivicRecords);
+  const rewardAction = useServerFn(civicRewardsAction);
 
   const [step, setStep] = useState(1);
   const [preview, setPreview] = useState<string | null>(null);
   const [blob, setBlob] = useState<Blob | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
+  const [aiAnalysisMode, setAiAnalysisMode] = useState(true);
+  const [aiAnalysisError, setAiAnalysisError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
 
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
+  const [visualDetails, setVisualDetails] = useState("");
   const [category, setCategory] = useState<Category>("OTHER");
   const [severity, setSeverity] = useState<Severity>("MEDIUM");
   const [risk, setRisk] = useState("");
   const [confidence, setConfidence] = useState("");
   const [department, setDepartment] = useState("Road Maintenance");
   const [address, setAddress] = useState("");
+  const [citizenMobile, setCitizenMobile] = useState("");
   const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null);
   const [nearby, setNearby] = useState<Nearby[]>([]);
+  const [duplicateReports, setDuplicateReports] = useState<DuplicateReport[]>([]);
+  const [potentialDuplicateConfirmed, setPotentialDuplicateConfirmed] = useState(false);
   const [isEmergency, setIsEmergency] = useState(false);
   const [dangerNow, setDangerNow] = useState(false);
   const [peopleAtRisk, setPeopleAtRisk] = useState(false);
@@ -112,11 +163,77 @@ function ReportPage() {
   const [voiceUrl, setVoiceUrl] = useState<string | null>(null);
   const [recorder, setRecorder] = useState<MediaRecorder | null>(null);
   const [imageMetadata, setImageMetadata] = useState<ImageMetadata>({ available: false });
+  const [authenticity, setAuthenticity] = useState<AuthenticityAssessment | null>(null);
   const [imageIntegrity, setImageIntegrity] = useState<ReportIntegrity | null>(null);
   const [duplicateSignal, setDuplicateSignal] = useState<{
     similarity: number;
     matchedComplaintId?: string;
   }>({ similarity: 0 });
+
+  function textSimilarity(left: string, right: string) {
+    const stopWords = new Set(["the", "and", "for", "near", "with", "from", "there", "this", "that", "issue", "problem"]);
+    const terms = (value: string) => new Set(value.toLowerCase().match(/[a-z0-9]+/g)?.filter((word) => word.length > 2 && !stopWords.has(word)) ?? []);
+    const a = terms(left);
+    const b = terms(right);
+    if (!a.size || !b.size) return 0;
+    const overlap = [...a].filter((word) => b.has(word)).length;
+    return overlap / new Set([...a, ...b]).size;
+  }
+
+  async function imageFingerprint(image: Blob) {
+    if (!globalThis.crypto?.subtle) return "";
+    const digest = await crypto.subtle.digest("SHA-256", await image.arrayBuffer());
+    return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  }
+
+  async function findDuplicateReports() {
+    if (!coords) return [] as DuplicateReport[];
+    const records = await readRecords({ data: { table: "complaints", include: ["complaint_images"] } });
+    const candidates = records.filter((row) =>
+      row.status !== "RESOLVED" && row.status !== "CLOSED" &&
+      Number.isFinite(Number(row.latitude)) && Number.isFinite(Number(row.longitude)) &&
+      distanceMeters(coords.lat, coords.lng, row.latitude, row.longitude) <= 150,
+    );
+    let imageMatch: { similarity: number; matchedComplaintId?: string } = { similarity: 0 };
+    if (preview && candidates.length) {
+      const imageCandidates = candidates.flatMap((row) => (row.complaint_images ?? [])
+        .filter((image) => image.kind === "BEFORE")
+        .map((image) => ({ complaintId: row.id, imageUrl: image.image_url })));
+      imageMatch = await findSimilarImage(preview, imageCandidates);
+    }
+    return candidates.flatMap((row) => {
+      const distance = distanceMeters(coords.lat, coords.lng, row.latitude, row.longitude);
+      const similarity = textSimilarity(
+        `${title} ${description} ${visualDetails}`,
+        `${row.title} ${row.description}`,
+      );
+      const imageSimilarity = imageMatch.matchedComplaintId === row.id ? imageMatch.similarity : 0;
+      const sameCategory = row.category === category;
+      const normalize = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+      const exactMatch = Boolean(
+        normalize(`${title} ${description} ${visualDetails}`) &&
+        normalize(`${title} ${description} ${visualDetails}`) === normalize(`${row.title ?? ""} ${row.description ?? ""}`),
+      );
+      if (imageSimilarity < 80 && (similarity < 0.35 || (!sameCategory && distance > 50 && similarity < 0.9))) return [];
+      const sameImage = imageSimilarity >= 90;
+      const confidence = exactMatch || sameImage || (sameCategory && similarity >= 0.6) || similarity >= 0.75 && distance <= 50 || similarity >= 0.9 && distance <= 150
+        ? "strong"
+        : "potential";
+      const beforeImage = row.complaint_images?.find((image) => image.kind === "BEFORE");
+      return [{
+        id: row.id, display_id: row.display_id, title: row.title,
+        description: row.description ?? "", address: row.address ?? "",
+        status: row.status, support_count: Number(row.support_count ?? 0),
+        created_at: row.created_at, image_url: beforeImage?.image_url,
+        distance,
+        confidence,
+        exactMatch,
+        reason: imageSimilarity >= 80
+          ? `Image similarity ${imageSimilarity}%${sameCategory ? "" : "; category differs"}`
+          : `Description keyword similarity ${Math.round(similarity * 100)}%${sameCategory ? "" : "; category differs"}`,
+      }];
+    }).sort((a, b) => a.distance - b.distance);
+  }
 
   useEffect(() => {
     if (step !== 3 || coords) return;
@@ -139,6 +256,54 @@ function ReportPage() {
     const dataUrl = await blobToDataUrl(compressed);
     setBlob(compressed);
     setPreview(dataUrl);
+    setAuthenticity(null);
+    setImageIntegrity(null);
+    setAiAnalysisError(null);
+    setDuplicateReports([]);
+    setPotentialDuplicateConfirmed(false);
+    setDuplicateSignal({ similarity: 0 });
+    setTitle("");
+    setDescription("");
+    setVisualDetails("");
+    setCategory("OTHER");
+    setSeverity("MEDIUM");
+    setRisk("");
+    setConfidence("");
+    setDepartment("Road Maintenance");
+    // Start local authenticity checks with the same uploaded image. This is
+    // independent of the Gemini vision analysis below, which creates the form details.
+    void (async () => {
+      try {
+        const existing = await readRecords({
+          data: { table: "complaints", include: ["complaint_images"] },
+        });
+        const candidates = existing.flatMap((row) =>
+          (row.complaint_images ?? [])
+            .filter((image) => image.kind === "BEFORE")
+            .map((image) => ({ complaintId: row.id, imageUrl: image.image_url })),
+        );
+        setAuthenticity(
+          await assessImageAuthenticity({
+            imageDataUrl: dataUrl,
+            metadata,
+            candidates,
+          }),
+        );
+      } catch {
+        setAuthenticity({
+          assessment: "Inconclusive",
+          method: "local metadata and perceptual hash checks",
+          explanation: "Local authenticity checks were unavailable for this image.",
+          metadataAvailable: metadata.available,
+          duplicateMatches: [],
+          issueRelevance: "not assessed",
+        });
+      }
+    })();
+    if (!aiAnalysisMode) {
+      setStep(2);
+      return;
+    }
     setAnalyzing(true);
     try {
       const result = await analyze({ data: { imageDataUrl: dataUrl, metadata } });
@@ -157,13 +322,21 @@ function ReportPage() {
       setSeverity(sev);
       setTitle(result.issue_type || CATEGORY_LABELS[cat]);
       setDescription(result.description || "");
-      setRisk(result.risk || "");
+      setVisualDetails(result.visual_details || "");
+      const aiUrgency = String(result.risk || "LOW").toUpperCase();
+      setRisk(["LOW", "MEDIUM", "HIGH", "CRITICAL"].includes(aiUrgency) ? aiUrgency : "LOW");
       setConfidence(result.confidence || "");
       setDepartment(result.suggested_department || CATEGORY_DEPARTMENT[cat]);
       setImageIntegrity(result.integrity);
       setStep(2);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "AI analysis failed.");
+      const message = error instanceof Error ? error.message : "AI analysis failed.";
+      const missingKey = message.includes("GEMINI_API_KEY");
+      const help = missingKey
+        ? "AI analysis requires Gemini API configuration. Add GEMINI_API_KEY to the project-root .env file, then restart the app. No AI analysis was performed; you can enter the complaint details manually."
+        : message;
+      setAiAnalysisError(help);
+      toast.error(help);
       setStep(2);
     } finally {
       setAnalyzing(false);
@@ -189,14 +362,10 @@ function ReportPage() {
 
   async function checkDuplicates() {
     if (!coords) return;
-    const { data } = await supabase
-      .from("complaints")
-      .select(
-        "id, display_id, title, latitude, longitude, status, complaint_images(image_url, kind)",
-      )
-      .eq("category", category)
-      .neq("status", "RESOLVED");
-    const list = (data ?? [])
+    setPotentialDuplicateConfirmed(false);
+    const data = await readRecords({ data: { table: "complaints", include: ["complaint_images"] } });
+    const list = data
+      .filter((row) => row.category === category && row.status !== "RESOLVED" && row.status !== "CLOSED")
       .map((row) => ({
         id: row.id,
         display_id: row.display_id,
@@ -206,15 +375,23 @@ function ReportPage() {
       .filter((row) => row.distance <= 150)
       .sort((a, b) => a.distance - b.distance);
     setNearby(list);
+    try {
+      const matches = await findDuplicateReports();
+      setDuplicateReports(matches);
+    } catch {
+      setDuplicateReports([]);
+      toast.warning("Duplicate matching was unavailable. Please review nearby reports carefully.");
+    }
     if (preview) {
       try {
+        const imageCandidates = data.flatMap((row) =>
+          (row.complaint_images ?? [])
+            .filter((image) => image.kind === "BEFORE")
+            .map((image) => ({ complaintId: row.id, imageUrl: image.image_url })),
+        );
         const duplicate = await findSimilarImage(
           preview,
-          (data ?? []).flatMap((row) =>
-            (row.complaint_images ?? [])
-              .filter((image) => image.kind === "BEFORE")
-              .map((image) => ({ complaintId: row.id, imageUrl: image.image_url })),
-          ),
+          imageCandidates,
         );
         setDuplicateSignal(duplicate);
         const refreshed = await analyze({
@@ -224,7 +401,7 @@ function ReportPage() {
             duplicate,
             claim: {
               title: title.trim(),
-              description: description.trim(),
+              description: [description.trim(), visualDetails.trim()].filter(Boolean).join("\n\n"),
               category,
               latitude: coords.lat,
               longitude: coords.lng,
@@ -232,6 +409,26 @@ function ReportPage() {
           },
         });
         setImageIntegrity(refreshed.integrity);
+        setAuthenticity((current) => {
+          if (!current) return current;
+          const unrelated = refreshed.integrity.vision_match === "MISMATCH";
+          const relevant = refreshed.integrity.vision_match === "MATCH";
+          const previouslySubmitted = current.assessment === "Previously Submitted";
+          return {
+            ...current,
+            assessment: unrelated && !previouslySubmitted ? "Unrelated Evidence" : current.assessment,
+            issueRelevance: unrelated
+              ? "possible mismatch"
+              : relevant
+                ? "matches complaint"
+                : "not assessed",
+            explanation: unrelated
+              ? `${current.explanation} The image analysis also found that the photo may not support the complaint details.`
+              : relevant
+                ? `${current.explanation} The image analysis found the visible issue consistent with the complaint details.`
+                : current.explanation,
+          };
+        });
       } catch {
         toast.warning("Some report-integrity checks were unavailable. You can still submit.");
       }
@@ -263,16 +460,42 @@ function ReportPage() {
     setRecorder(null);
   }
 
-  async function submit() {
-    if (!user || !coords || !blob) return;
+  async function submit(confirmedDifferentIssue = false) {
+    if (!coords || !blob) return;
+    const normalizedMobile = normalizeMobileNumber(citizenMobile);
+    if (!normalizedMobile) {
+      toast.error("Enter a valid mobile number in international format for resolution verification.");
+      return;
+    }
     setSubmitting(true);
+    const finalDescription = [
+      description.trim(),
+      visualDetails.trim() ? `Visible details: ${visualDetails.trim()}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n\n");
     try {
+      const matches = await findDuplicateReports();
+      const strongMatches = matches.filter((match) => match.confidence === "strong");
+      const potentialMatches = matches.filter((match) => match.confidence === "potential");
+      if (strongMatches.length) {
+        setDuplicateReports(matches);
+        await supportExisting(strongMatches[0]);
+        return;
+      }
+      if (potentialMatches.length && !confirmedDifferentIssue && !potentialDuplicateConfirmed) {
+        setDuplicateReports(matches);
+        setStep(4);
+        toast.error("Please confirm whether this potentially matching report is a different issue.");
+        return;
+      }
+      const fingerprint = await imageFingerprint(blob);
       const priority = computePriority({
         severity,
         category,
         risk,
         address,
-        description,
+        description: finalDescription,
         supportCount: 0,
         createdAt: new Date().toISOString(),
       });
@@ -291,7 +514,7 @@ function ReportPage() {
           data: {
             imageDataUrl: preview ?? (await blobToDataUrl(blob)),
             title: title.trim(),
-            description: description.trim(),
+            description: finalDescription,
             category,
             severity,
             address: address.trim(),
@@ -312,12 +535,15 @@ function ReportPage() {
         ? triaged.is_emergency || isEmergency
         : isEmergency && fallbackRisk !== "LOW";
 
-      const { data: complaint, error } = await supabase
-        .from("complaints")
-        .insert({
+      const complaint = await createRecords({
+        data: {
+          table: "complaints",
+          values: {
           user_id: user.id,
+          citizen_mobile: normalizedMobile,
           title: title.trim() || CATEGORY_LABELS[category],
-          description: description.trim(),
+          description: finalDescription,
+          image_fingerprint: fingerprint,
           category,
           severity,
           address: address.trim(),
@@ -350,98 +576,72 @@ function ReportPage() {
               extraEvidence: extraImages.length,
             },
           },
-        })
-       .single();
-
-if (error) throw new Error(error.message);
-
-
-      const { error: mainImageError } = await supabase
-  .from("complaint_images")
-  .insert({
-    complaint_id: complaint.id,
-    image_url: path,
-    kind: "BEFORE",
-    uploaded_by: user.id,
-  });
-
-if (mainImageError) {
-  console.error("Main image insert failed:", mainImageError);
-  toast.warning("Your report was saved, but the main image could not be linked.");
-}
+          },
+        },
+      }) as { id: string; display_id: string };
+      await createRecords({
+        data: { table: "complaint_images", values: { complaint_id: complaint.id, image_url: path, kind: "BEFORE", uploaded_by: user.id } },
+      });
       for (const image of extraImages) {
         const imagePath = await uploadImage(
           "complaint-images",
           user.id,
           await compressImage(image),
         );
-        const { error: imageError } = await supabase.from("complaint_images").insert({
-          complaint_id: complaint.id,
-          image_url: imagePath,
-          kind: "SUPPORTING",
-          uploaded_by: user.id,
+        await createRecords({
+          data: {
+            table: "complaint_images",
+            values: { complaint_id: complaint.id, image_url: imagePath, kind: "SUPPORTING", uploaded_by: user.id },
+          },
         });
-        if (imageError) throw new Error(imageError.message);
       }
       if (voiceBlob) {
         const voicePath = await uploadImage("voice-notes", user.id, voiceBlob);
-        const { error: voiceError } = await supabase
-          .from("complaints")
-          .update({ voice_note_url: voicePath })
-          .eq("id", complaint.id);
-        if (voiceError) throw new Error(voiceError.message);
+        await updateRecords({
+          data: { table: "complaints", filters: [{ column: "id", op: "eq", value: complaint.id }], values: { voice_note_url: voicePath } },
+        });
       }
 
-      const { error: analysisError } = await supabase
-  .from("ai_analyses")
-  .insert({
-    complaint_id: complaint.id,
-    kind: "ISSUE",
-    issue_type: title,
-    category,
-    severity,
-    risk: imageIntegrity?.level ?? risk,
-    description,
-    suggested_department: department,
-    confidence: confidence || "MEDIUM",
-    raw: {
-      title,
-      description,
-      risk,
-      confidence,
-      report_integrity: imageIntegrity,
-      exif_metadata: imageMetadata,
-      duplicate_signal: duplicateSignal,
-    },
-  });
-
-if (analysisError) {
-  console.error("AI analysis insert failed:", analysisError);
-}
-
-      // The database independently checks integrity signals and the monthly cap.
-      const rewardsDb = supabase as unknown as {
-        rpc: (
-          name: string,
-          args: Record<string, unknown>,
-        ) => Promise<{ data: unknown; error: { message: string } | null }>;
-      };
-      const { data: rewardResult } = await rewardsDb.rpc("award_civic_points", {
-        _action: "VALID_COMPLAINT",
-        _complaint_id: complaint.id,
-      });
-      const reward = Array.isArray(rewardResult)
-        ? rewardResult[0]
-        : (rewardResult as { awarded?: number } | null);
-      if (reward?.awarded)
-        toast.success(`+${reward.awarded} CivicPoints for your verified report.`);
-
-      await supabase.from("notifications").insert({
-        user_id: user.id,
+      await createRecords({
+        data: { table: "ai_analyses", values: {
         complaint_id: complaint.id,
-        event: "SUBMITTED",
-        title: `Report ${complaint.display_id} filed`,
-        body: `Your ${CATEGORY_LABELS[category]} report was routed to ${department}.`,
+        kind: "ISSUE",
+        issue_type: title,
+        category,
+        severity,
+        risk: imageIntegrity?.level ?? risk,
+        description: finalDescription,
+        suggested_department: department,
+        confidence: confidence || "MEDIUM",
+        raw: {
+          title,
+          description: finalDescription,
+          visual_details: visualDetails,
+          risk,
+          confidence,
+          report_integrity: imageIntegrity,
+          image_authenticity: authenticity,
+          exif_metadata: imageMetadata,
+          duplicate_signal: duplicateSignal,
+        },
+        } },
+      });
+
+      const rewardResult = await rewardAction({
+        data: { action: "award", input: { user_id: user.id, action: "VALID_COMPLAINT", complaint_id: complaint.id } },
+      }) as { awarded?: number };
+      if (rewardResult.awarded)
+        toast.success(`+${rewardResult.awarded} CivicPoints for your verified report.`);
+
+      await createRecords({
+        data: { table: "notifications", values: {
+          user_id: user.id,
+          complaint_id: complaint.id,
+          event: "SUBMITTED",
+          title: `Report ${complaint.display_id} filed`,
+          body: `Your ${CATEGORY_LABELS[category]} report was routed to ${department}.`,
+          is_read: false,
+        } },
       });
 
       if (finalEmergency && !isEmergency) {
@@ -452,9 +652,63 @@ if (analysisError) {
       toast.success(`Report ${complaint.display_id} submitted.`);
       void navigate({ to: "/complaint/$id", params: { id: complaint.id } });
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Could not submit the report.");
+      const message = error instanceof Error ? error.message : "Could not submit the report.";
+      const duplicateId = message.startsWith("DUPLICATE_COMPLAINT:")
+        ? message.slice("DUPLICATE_COMPLAINT:".length)
+        : "";
+      if (duplicateId) {
+        try {
+          const rows = await readRecords({ data: {
+            table: "complaints",
+            filters: [{ column: "id", op: "eq", value: duplicateId }],
+            include: ["complaint_images"],
+            limit: 1,
+          } });
+          const row = rows[0];
+          const image = row?.complaint_images?.find((item) => item.kind === "BEFORE");
+          if (row) {
+            await supportExisting({
+              id: row.id,
+              display_id: row.display_id,
+              title: row.title,
+              description: row.description ?? "",
+              address: row.address ?? "",
+              status: row.status,
+              support_count: Number(row.support_count ?? 0),
+              created_at: row.created_at,
+              image_url: image?.image_url,
+              distance: distanceMeters(coords.lat, coords.lng, row.latitude, row.longitude),
+              reason: "Exact image or issue match",
+              confidence: "strong",
+              exactMatch: true,
+            });
+            return;
+          }
+        } catch {
+          // If the original record cannot be loaded, keep the complaint blocked and report the issue.
+        }
+      }
+      toast.error(message.startsWith("DUPLICATE_COMPLAINT:")
+        ? "This complaint already exists. No new complaint was created."
+        : message);
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function supportExisting(report: DuplicateReport) {
+    try {
+      const existing = await readRecords({ data: { table: "community_support", filters: [
+        { column: "complaint_id", op: "eq", value: report.id },
+        { column: "user_id", op: "eq", value: user.id },
+      ] } });
+      if (!existing.length) {
+        await createRecords({ data: { table: "community_support", values: { complaint_id: report.id, user_id: user.id } } });
+      }
+      toast.success(existing.length ? "You already support this report." : "You have successfully supported this complaint!");
+      void navigate({ to: "/complaint/$id", params: { id: report.id } });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not support this report.");
     }
   }
 
@@ -463,7 +717,7 @@ if (analysisError) {
     category,
     risk,
     address,
-    description,
+    description: [description, visualDetails].filter(Boolean).join("\n\n"),
     supportCount: 0,
     createdAt: new Date().toISOString(),
   });
@@ -489,6 +743,27 @@ if (analysisError) {
 
       {step === 1 ? (
         <div className="mt-6 space-y-6">
+          <section className="rounded-xl border border-primary/25 bg-primary/5 p-4">
+            <label className="flex cursor-pointer items-center gap-2 font-semibold text-foreground">
+              <input
+                type="checkbox"
+                checked={aiAnalysisMode}
+                onChange={(event) => setAiAnalysisMode(event.target.checked)}
+                className="accent-primary"
+              />
+              AI Analysis Mode
+            </label>
+            <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
+              Just upload a photo! Our AI will analyze it and automatically fill in your complaint
+              details, including the issue description, category, severity, urgency and responsible
+              department. You can review and edit everything before submitting.
+            </p>
+            {!aiAnalysisMode ? (
+              <p className="mt-2 text-xs text-muted-foreground">
+                AI form analysis is off. You can enter the complaint details yourself.
+              </p>
+            ) : null}
+          </section>
           <div
             onDragOver={(e) => {
               e.preventDefault();
@@ -620,6 +895,16 @@ if (analysisError) {
               className="max-h-72 w-full rounded-xl border object-cover shadow-sm"
             />
           ) : null}
+          <div className="space-y-2">
+            <Label htmlFor="citizen-mobile">Mobile number for resolution verification</Label>
+            <Input id="citizen-mobile" type="tel" inputMode="tel" autoComplete="tel" placeholder="9876543210 or +919876543210" value={citizenMobile} onChange={(event) => setCitizenMobile(event.target.value)} />
+            <p className="text-xs text-muted-foreground">Enter a 10-digit Indian mobile number, or include +91 (for example, 9876543210 or +919876543210). An OTP will be sent here if the authority reports the issue resolved.</p>
+          </div>
+          {aiAnalysisError ? (
+            <p role="alert" className="rounded-lg border border-destructive/40 bg-destructive/5 p-3 text-sm text-destructive">
+              {aiAnalysisError}
+            </p>
+          ) : null}
           {confidence ? <Chip tone="info">AI confidence: {confidence}</Chip> : null}
           <div className="space-y-2">
             <Label htmlFor="title">Title</Label>
@@ -634,7 +919,7 @@ if (analysisError) {
               onChange={(e) => setDescription(e.target.value)}
             />
           </div>
-          <div className="grid gap-4 sm:grid-cols-2">
+          <div className="grid gap-4 sm:grid-cols-3">
             <div className="space-y-2">
               <Label>Category</Label>
               <Select
@@ -671,9 +956,42 @@ if (analysisError) {
                 </SelectContent>
               </Select>
             </div>
+            <div className="space-y-2">
+              <Label>Urgency</Label>
+              <Select value={risk || "LOW"} onValueChange={setRisk}>
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {["LOW", "MEDIUM", "HIGH", "CRITICAL"].map((level) => (
+                    <SelectItem key={level} value={level}>
+                      {level}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
           </div>
-          {risk ? <p className="text-sm text-muted-foreground">Risk noted by AI: {risk}</p> : null}
+          <div className="space-y-2">
+            <Label htmlFor="visual-details">Visible details</Label>
+            <Textarea
+              id="visual-details"
+              rows={3}
+              value={visualDetails}
+              onChange={(event) => setVisualDetails(event.target.value)}
+              placeholder="Details visible in the photo that may help the response team"
+            />
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="responsible-department">Responsible department</Label>
+            <Input
+              id="responsible-department"
+              value={department}
+              onChange={(event) => setDepartment(event.target.value)}
+            />
+          </div>
           {imageIntegrity ? <IntegrityNotice integrity={imageIntegrity} /> : null}
+          {authenticity ? <AuthenticityNotice assessment={authenticity} /> : null}
           <p className="text-sm text-muted-foreground">Routing to: {department}</p>
           <section className="rounded-xl border bg-card p-5 shadow-[0_8px_22px_-24px_oklch(.29_.08_254_/_70%)]">
             <p className="font-semibold">Add a voice note (optional)</p>
@@ -825,20 +1143,50 @@ if (analysisError) {
 
       {step === 4 ? (
         <div className="mt-6 space-y-4">
+          {duplicateReports.length > 0 ? (
+            <section className="rounded-xl border-2 border-warning/60 bg-warning/10 p-4" role="alert">
+              <p className="font-semibold">
+                {duplicateReports.some((item) => item.confidence === "strong")
+                  ? "A similar complaint already exists! You can support the existing complaint instead of submitting a duplicate."
+                  : "A potentially matching report exists nearby. Review it and confirm whether it is the same issue."}
+              </p>
+              <div className="mt-3 space-y-3">
+                {duplicateReports.map((item) => (
+                  <article key={item.id} className="rounded-lg border bg-card p-4">
+                    <div className="flex gap-3">
+                      {item.image_url ? <StoredImage path={item.image_url} alt={item.title} className="h-20 w-20 shrink-0 rounded-md object-cover" /> : null}
+                      <div className="min-w-0 flex-1">
+                        <p className="font-semibold">{item.display_id} · {item.title}</p>
+                        <p className="mt-1 line-clamp-3 text-sm text-muted-foreground">{item.description}</p>
+                        <p className="mt-1 text-xs text-muted-foreground">{item.address} · {formatDistance(item.distance)} away · {item.status.replaceAll("_", " ")} · {item.support_count} supporters · {formatDate(item.created_at)}</p>
+                        <p className="mt-1 text-xs font-medium text-warning-foreground">{item.confidence === "strong" ? "Strong match" : "Potential match"}: {item.reason}</p>
+                      </div>
+                    </div>
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      <Button size="sm" onClick={() => void supportExisting(item)}>Support Existing Report</Button>
+                      <Button asChild size="sm" variant="outline"><Link to="/complaint/$id" params={{ id: item.id }}>View Complaint</Link></Button>
+                    </div>
+                  </article>
+                ))}
+              </div>
+              <p className="mt-3 text-sm font-medium">
+                {duplicateReports.some((item) => item.confidence === "strong")
+                  ? "Submission is blocked because this appears to be the same active issue."
+                  : "If this is a different incident, confirm below to continue with a new complaint."}
+              </p>
+            </section>
+          ) : null}
           {nearby.length > 0 ? (
             <div className="rounded-lg border border-warning/40 bg-warning/10 p-4">
-              <p className="font-medium">Similar open reports nearby</p>
+              <p className="font-medium">Other open reports nearby</p>
               <ul className="mt-2 space-y-1 text-sm">
                 {nearby.map((item) => (
                   <li key={item.id}>
-                    {item.display_id} Â· {item.title} Â· {formatDistance(item.distance)} away
+                    {item.display_id} · {item.title} · {formatDistance(item.distance)} away
                   </li>
                 ))}
               </ul>
-              <p className="mt-2 text-xs text-muted-foreground">
-                You can still submit â€” support an existing report from the Community page instead if
-                it is the same issue.
-              </p>
+              <p className="mt-2 text-xs text-muted-foreground">These reports are nearby in the same category. Only closely matching descriptions or a highly similar image block a duplicate submission.</p>
             </div>
           ) : (
             <p className="text-sm text-muted-foreground">No similar open reports within 150m.</p>
@@ -849,20 +1197,30 @@ if (analysisError) {
             <ul className="mt-2 space-y-1 text-sm text-muted-foreground">
               {priorityPreview.breakdown.map((factor) => (
                 <li key={factor.label}>
-                  +{factor.points} Â· {factor.label}
+                  +{factor.points} · {factor.label}
                 </li>
               ))}
             </ul>
           </div>
           {imageIntegrity ? <IntegrityNotice integrity={imageIntegrity} /> : null}
+          {authenticity ? <AuthenticityNotice assessment={authenticity} /> : null}
 
           <div className="flex gap-2">
             <Button variant="outline" onClick={() => setStep(3)}>
               Back
             </Button>
-            <Button onClick={() => void submit()} disabled={submitting}>
+            {duplicateReports.length > 0 ? <Button variant="outline" onClick={() => setStep(2)}>Cancel</Button> : null}
+            {duplicateReports.length > 0 && duplicateReports.every((item) => item.confidence === "potential") ? (
+              <Button variant="secondary" disabled={submitting} onClick={() => {
+                setPotentialDuplicateConfirmed(true);
+                void submit(true);
+              }}>
+                This is a different issue — continue
+              </Button>
+            ) : null}
+            <Button onClick={() => void submit()} disabled={submitting || (duplicateReports.some((item) => item.confidence === "potential") && !duplicateReports.some((item) => item.confidence === "strong") && !potentialDuplicateConfirmed)}>
               {submitting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
-              Submit report
+              {duplicateReports.some((item) => item.confidence === "strong") ? "Support Existing Report" : "Submit report"}
             </Button>
           </div>
         </div>
@@ -870,3 +1228,11 @@ if (analysisError) {
     </div>
   );
 }
+
+
+
+
+
+
+
+

@@ -2,10 +2,11 @@ import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Activity, Bell, ChevronRight, LogOut, Menu, ShieldCheck } from "lucide-react";
 import { useState, type ReactNode } from "react";
+import { useServerFn } from "@tanstack/react-start";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { useAuth, signOutEverywhere } from "@/lib/auth";
-import { supabase } from "@/integrations/supabase/client";
+import { usePortal } from "@/lib/portal";
+import { listCivicRecords } from "@/lib/civic-data.functions";
 import { Assistant } from "./Assistant";
 
 const citizenLinks = [
@@ -24,23 +25,22 @@ const adminLinks = [
 ];
 
 export function AppShell({ children }: { children: ReactNode }) {
-  const { user, isAdmin, fullName } = useAuth();
+  const { user, isAdmin } = usePortal();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const [language, setLanguage] = useState<"en" | "hi" | "mr">("en");
+  const readRecords = useServerFn(listCivicRecords);
   const pathname = useRouterState({ select: (s) => s.location.pathname });
 
   const unread = useQuery({
-    queryKey: ["unread", user?.id],
-    enabled: Boolean(user),
+    queryKey: ["unread", user.id],
     refetchInterval: 30_000,
     queryFn: async () => {
-      const { count } = await supabase
-        .from("notifications")
-        .select("id", { count: "exact", head: true })
-        .eq("is_read", false);
-      return count ?? 0;
+      const rows = await readRecords({
+        data: { table: "notifications", filters: [{ column: "is_read", op: "eq", value: false }] },
+      });
+      return rows.length;
     },
   });
 
@@ -48,9 +48,9 @@ export function AppShell({ children }: { children: ReactNode }) {
   // citizens never see admin destinations.
   const links = isAdmin ? adminLinks : citizenLinks;
 
-  async function handleSignOut() {
-    await signOutEverywhere(queryClient);
-    void navigate({ to: isAdmin ? "/admin-login" : "/auth", replace: true });
+  function handlePortalChange() {
+    queryClient.clear();
+    void navigate({ to: "/", replace: true });
   }
 
   return (
@@ -73,20 +73,18 @@ export function AppShell({ children }: { children: ReactNode }) {
           </Link>
 
           <nav className="ml-6 hidden items-center gap-1 lg:flex">
-            {user
-              ? links.map((link) => (
-                  <Link
-                    key={link.to}
-                    to={link.to}
-                    className={cn(
-                      "rounded-lg px-3 py-2 text-sm font-bold text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground",
-                      pathname.startsWith(link.to) && "bg-secondary text-primary",
-                    )}
-                  >
-                    {link.label}
-                  </Link>
-                ))
-              : null}
+            {links.map((link) => (
+              <Link
+                key={link.to}
+                to={link.to}
+                className={cn(
+                  "rounded-lg px-3 py-2 text-sm font-bold text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground",
+                  pathname.startsWith(link.to) && "bg-secondary text-primary",
+                )}
+              >
+                {link.label}
+              </Link>
+            ))}
           </nav>
 
           <div className="ml-auto flex items-center gap-2">
@@ -107,48 +105,40 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <option value="mr">मराठी</option>
               </select>
             </label>
-            {user ? (
-              <>
-                <Link
-                  to="/notifications"
-                  className="relative rounded-lg p-2 text-muted-foreground hover:bg-secondary hover:text-foreground"
-                  aria-label="Notifications"
-                >
-                  <Bell className="h-5 w-5" />
-                  {(unread.data ?? 0) > 0 ? (
-                    <span className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-destructive px-1 text-[10px] font-semibold text-destructive-foreground">
-                      {unread.data}
-                    </span>
-                  ) : null}
-                </Link>
-                <span className="hidden text-right text-xs text-muted-foreground md:inline">
-                  <span className="block font-bold text-foreground">{fullName || user.email}</span>
-                  <span>{isAdmin ? "Municipal operations" : "Citizen workspace"}</span>
+            <Link
+              to="/notifications"
+              className="relative rounded-lg p-2 text-muted-foreground hover:bg-secondary hover:text-foreground"
+              aria-label="Notifications"
+            >
+              <Bell className="h-5 w-5" />
+              {(unread.data ?? 0) > 0 ? (
+                <span className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-destructive px-1 text-[10px] font-semibold text-destructive-foreground">
+                  {unread.data}
                 </span>
-                <Button variant="ghost" size="sm" onClick={handleSignOut}>
-                  <LogOut className="mr-1 h-4 w-4" /> Sign out
-                </Button>
-              </>
-            ) : (
-              <Button asChild size="sm">
-                <Link to="/auth">Sign in</Link>
-              </Button>
-            )}
-            {user ? (
-              <Button
-                variant="ghost"
-                size="icon"
-                className="lg:hidden"
-                onClick={() => setOpen((v) => !v)}
-                aria-label="Toggle navigation"
-              >
-                <Menu className="h-5 w-5" />
-              </Button>
-            ) : null}
+              ) : null}
+            </Link>
+            <span className="hidden text-right text-xs text-muted-foreground md:inline">
+              <span className="block font-bold text-foreground">
+                {isAdmin ? "Authority Portal" : "Citizen Portal"}
+              </span>
+              <span>{isAdmin ? "Municipal operations" : "Citizen workspace"}</span>
+            </span>
+            <Button variant="ghost" size="sm" onClick={handlePortalChange}>
+              <LogOut className="mr-1 h-4 w-4" /> Change portal
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="lg:hidden"
+              onClick={() => setOpen((v) => !v)}
+              aria-label="Toggle navigation"
+            >
+              <Menu className="h-5 w-5" />
+            </Button>
           </div>
         </div>
 
-        {open && user ? (
+        {open ? (
           <nav className="border-t bg-card px-4 py-3 lg:hidden">
             {links.map((link) => (
               <Link
@@ -182,7 +172,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         </div>
       </footer>
 
-      {user ? <Assistant /> : null}
+      <Assistant />
     </div>
   );
 }

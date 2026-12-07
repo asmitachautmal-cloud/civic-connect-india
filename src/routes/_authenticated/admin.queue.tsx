@@ -7,8 +7,8 @@ import {
   CheckCircle2,
   ChevronRight,
   ClipboardList,
-  HardHat,
   ImagePlus,
+  HardHat,
   Loader2,
   Send,
 } from "lucide-react";
@@ -26,8 +26,13 @@ import {
 } from "@/components/ui/select";
 import { StatusBadge, SeverityBadge, PriorityPill } from "@/components/civic/badges";
 import { StoredImage } from "@/components/civic/StoredImage";
-import { supabase } from "@/integrations/supabase/client";
-import { useAuth } from "@/lib/auth";
+import {
+  createCivicRecords,
+  listCivicRecords,
+  updateCivicRecords,
+  requestCitizenApproval,
+} from "@/lib/civic-data.functions";
+import { usePortal } from "@/lib/portal";
 import { assessResolution } from "@/lib/ai.functions";
 import { computePriority } from "@/lib/priority";
 import { type Severity, type Status } from "@/lib/civic";
@@ -38,9 +43,13 @@ export const Route = createFileRoute("/_authenticated/admin/queue")({ component:
 type Files = { before: File | undefined; after: File | undefined };
 
 function AdminQueue() {
-  const { isAdmin, user } = useAuth();
+  const { user } = usePortal();
   const client = useQueryClient();
   const assess = useServerFn(assessResolution);
+  const readRecords = useServerFn(listCivicRecords);
+  const createRecords = useServerFn(createCivicRecords);
+  const updateRecords = useServerFn(updateCivicRecords);
+  const requestApproval = useServerFn(requestCitizenApproval);
 
   const [busy, setBusy] = useState<string | null>(null);
   const [department, setDepartment] = useState<Record<string, string>>({});
@@ -49,24 +58,21 @@ function AdminQueue() {
 
   const queue = useQuery({
     queryKey: ["admin-queue"],
-    enabled: isAdmin,
     queryFn: async () => {
-      const { data, error } = await supabase
-        .from("complaints")
-        .select("*, complaint_images(image_url, kind), ai_analyses(kind, risk, raw)")
-        .neq("status", "RESOLVED");
-      if (error) throw new Error(error.message);
-      return data ?? [];
+      return readRecords({
+        data: {
+          table: "complaints",
+          filters: [{ column: "status", op: "neq", value: "RESOLVED" }, { column: "status", op: "neq", value: "CLOSED" }],
+          include: ["complaint_images", "ai_analyses"],
+        },
+      });
     },
   });
 
   const departments = useQuery({
     queryKey: ["departments"],
-    enabled: isAdmin,
     queryFn: async () => {
-      const { data, error } = await supabase.from("departments").select("id,name").order("name");
-      if (error) throw new Error(error.message);
-      return data ?? [];
+      return readRecords({ data: { table: "departments", orderBy: "name" } });
     },
   });
 
@@ -76,58 +82,68 @@ function AdminQueue() {
       priority: computePriority({
         severity: row.severity as Severity,
         category: row.category,
+        risk: row.emergency_assessment?.risk,
         address: row.address,
         description: row.description,
         supportCount: row.support_count,
         createdAt: row.created_at,
-      }).score,
+        reopenCount: row.reopen_count,
+      }),
     }))
-    .sort((a, b) => b.priority - a.priority);
+    .sort((a, b) => b.priority.score - a.priority.score);
 
   const refresh = () => void client.invalidateQueries({ queryKey: ["admin-queue"] });
 
   async function citizen(row: (typeof rows)[number]["row"], event: string, body: string) {
-    const { error } = await supabase.from("notifications").insert({
-      user_id: row.user_id,
-      complaint_id: row.id,
-      event,
-      title: `${row.display_id}: ${body}`,
-      body,
+    await createRecords({
+      data: {
+        table: "notifications",
+        values: {
+          user_id: row.user_id,
+          complaint_id: row.id,
+          event,
+          title: `${row.display_id}: ${body}`,
+          body,
+          is_read: false,
+        },
+      },
     });
-    if (error) throw new Error(error.message);
   }
 
   async function statusUpdate(row: (typeof rows)[number]["row"], value: Status, body: string) {
-    const { error } = await supabase.from("complaints").update({ status: value }).eq("id", row.id);
-    if (error) throw new Error(error.message);
+    await updateRecords({
+      data: { table: "complaints", filters: [{ column: "id", op: "eq", value: row.id }], values: { status: value } },
+    });
     await citizen(row, value, body);
   }
 
   async function assign(row: (typeof rows)[number]["row"]) {
     const id = department[row.id] ?? row.department_id;
-    if (!id || !user) {
+    if (!id) {
       toast.error("Please select a department.");
       return;
     }
     const selected = (departments.data ?? []).find((d) => d.id === id);
     setBusy(row.id);
     try {
-      let r = await supabase
-        .from("complaints")
-        .update({
-          department_id: id,
-          suggested_department: selected?.name ?? row.suggested_department,
-        })
-        .eq("id", row.id);
-      if (r.error) throw new Error(r.error.message);
-
-      r = await supabase.from("assignments").insert({
-        complaint_id: row.id,
-        department_id: id,
-        assigned_by: user.id,
-        note: `Assigned to ${selected?.name ?? "department"}`,
+      await updateRecords({
+        data: {
+          table: "complaints",
+          filters: [{ column: "id", op: "eq", value: row.id }],
+          values: { department_id: id, suggested_department: selected?.name ?? row.suggested_department },
+        },
       });
-      if (r.error) throw new Error(r.error.message);
+      await createRecords({
+        data: {
+          table: "assignments",
+          values: {
+            complaint_id: row.id,
+            department_id: id,
+            assigned_by: user.id,
+            note: `Assigned to ${selected?.name ?? "department"}`,
+          },
+        },
+      });
 
       await statusUpdate(row, "ASSIGNED", `Assigned to ${selected?.name ?? "the department"}.`);
       toast.success("Department assigned successfully.");
@@ -153,7 +169,6 @@ function AdminQueue() {
   }
 
   async function progress(row: (typeof rows)[number]["row"], file: File) {
-    if (!user) return;
     const problem = validateImage(file);
     if (problem) {
       toast.error(problem);
@@ -162,10 +177,9 @@ function AdminQueue() {
     setBusy(row.id);
     try {
       const path = await uploadImage("complaint-images", user.id, await compressImage(file));
-      const { error } = await supabase
-        .from("complaint_images")
-        .insert({ complaint_id: row.id, image_url: path, kind: "PROGRESS", uploaded_by: user.id });
-      if (error) throw new Error(error.message);
+      await createRecords({
+        data: { table: "complaint_images", values: { complaint_id: row.id, image_url: path, kind: "PROGRESS", uploaded_by: user.id } },
+      });
       await citizen(row, "WORK_PROGRESS", "The department added a work-progress photo.");
       toast.success("Progress evidence saved.");
       refresh();
@@ -177,7 +191,6 @@ function AdminQueue() {
   }
 
   async function resolve(row: (typeof rows)[number]["row"]) {
-    if (!user) return;
     const selected = files[row.id];
     if (!selected?.before || !selected.after) {
       toast.error("Please add both final before and after photos.");
@@ -203,41 +216,30 @@ function AdminQueue() {
       const verdict = await assess({
         data: { beforeDataUrl: beforeData, afterDataUrl: afterData, issueTitle: row.title },
       });
-      const { error } = await supabase.from("resolution_evidence").insert({
-        complaint_id: row.id,
-        before_image_url: beforePath,
-        after_image_url: afterPath,
-        submitted_by: user.id,
-        notes: notes[row.id] ?? "",
-        ai_assessment: verdict.assessment,
-        ai_reason: verdict.reason,
-        ai_confidence: verdict.confidence_label,
+      await createRecords({
+        data: {
+          table: "resolution_evidence",
+          values: {
+            complaint_id: row.id,
+            before_image_url: beforePath,
+            after_image_url: afterPath,
+            submitted_by: user.id,
+            notes: notes[row.id] ?? "",
+            ai_assessment: verdict.assessment,
+            ai_reason: verdict.reason,
+            ai_confidence: verdict.confidence_label,
+          },
+        },
       });
-      if (error) throw new Error(error.message);
-      await statusUpdate(
-        row,
-        "CITIZEN_VERIFICATION",
-        "Final resolution evidence is ready for your confirmation.",
-      );
-      toast.success("Resolution submitted for AI verification.");
+      await requestApproval({ data: { complaintId: row.id, authorityId: user.id } });
+      await citizen(row, "AWAITING_CITIZEN_APPROVAL", "Resolution evidence is ready. Review it and enter the SMS OTP to close the complaint.");
+      toast.success("Resolution evidence submitted. The complaint remains open until the citizen approves by OTP.");
       refresh();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Resolution upload failed.");
     } finally {
       setBusy(null);
     }
-  }
-
-  if (!isAdmin) {
-    return (
-      <div className="page-shell flex min-h-[60vh] flex-col items-center justify-center text-center">
-        <div className="rounded-full bg-destructive/10 p-4 text-destructive">
-          <HardHat className="h-8 w-8" />
-        </div>
-        <h1 className="mt-4 text-2xl font-bold">Municipal access only</h1>
-        <p className="mt-2 text-muted-foreground">You do not have permission to view this queue.</p>
-      </div>
-    );
   }
 
   return (
@@ -249,7 +251,7 @@ function AdminQueue() {
           </p>
           <h1 className="page-title mt-1">Action Queue</h1>
           <p className="mt-2 text-sm text-muted-foreground">
-            {rows.length} active {rows.length === 1 ? "report" : "reports"}, sorted by AI priority.
+            {rows.length} active {rows.length === 1 ? "report" : "reports"}, sorted by priority including severity, safety, community support and wait time.
           </p>
         </div>
       </div>
@@ -277,6 +279,8 @@ function AdminQueue() {
                   reasons?: string[];
                   requires_authority_review?: boolean;
                 };
+                image_authenticity?: { assessment?: string; explanation?: string };
+                duplicate_signal?: { similarity?: number; matchedComplaintId?: string };
               }
             | undefined;
           const reportIntegrity = integrity?.report_integrity;
@@ -284,7 +288,7 @@ function AdminQueue() {
           return (
             <article
               key={row.id}
-              className="overflow-hidden rounded-xl border bg-card shadow-sm transition-shadow hover:shadow-md"
+              className={`overflow-hidden rounded-xl border bg-card shadow-sm transition-shadow hover:shadow-md ${Number(row.support_count ?? 0) >= 5 ? "border-primary/50 ring-1 ring-primary/15" : ""}`}
             >
               {/* Header Info */}
               <div className="flex flex-col gap-4 p-5 sm:flex-row sm:items-start">
@@ -298,9 +302,12 @@ function AdminQueue() {
                     <span className="rounded bg-muted px-2 py-0.5 font-mono text-xs font-semibold text-muted-foreground">
                       {row.display_id}
                     </span>
-                    <PriorityPill score={priority} />
+                    <PriorityPill score={priority.score} />
                     <StatusBadge status={row.status as Status} />
                     <SeverityBadge severity={row.severity as Severity} />
+                    <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${Number(row.support_count ?? 0) >= 5 ? "bg-primary/10 text-primary" : "bg-muted text-muted-foreground"}`}>
+                      {row.support_count ?? 0} community supporters
+                    </span>
                   </div>
                   <Link
                     to="/complaint/$id"
@@ -319,9 +326,24 @@ function AdminQueue() {
                       {reportIntegrity.requires_authority_review
                         ? " · Authority review required"
                         : ""}
-                      {reportIntegrity.reasons?.[0] ? ` · ${reportIntegrity.reasons[0]}` : ""}
+                      {reportIntegrity.reasons?.length ? ` · ${reportIntegrity.reasons.join(" · ")}` : ""}
                     </div>
                   ) : null}
+                  {integrity?.image_authenticity ? (
+                    <div className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+                      <strong>Image authenticity: {integrity.image_authenticity.assessment ?? "Inconclusive"}</strong>
+                      {integrity.image_authenticity.explanation ? ` · ${integrity.image_authenticity.explanation}` : ""}
+                    </div>
+                  ) : null}
+                  {integrity?.duplicate_signal && (integrity.duplicate_signal.similarity ?? 0) >= 85 ? (
+                    <div className="rounded-md border border-warning/50 bg-warning/10 px-3 py-2 text-xs">
+                      <strong>Possible duplicate evidence: {integrity.duplicate_signal.similarity}% image similarity</strong>
+                      {integrity.duplicate_signal.matchedComplaintId ? ` · matched report ${integrity.duplicate_signal.matchedComplaintId}` : ""}
+                    </div>
+                  ) : null}
+                  <div className="rounded-md bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+                    Priority factors: {priority.breakdown.map((factor) => `${factor.label} (+${factor.points})`).join(" · ")}
+                  </div>
                 </div>
               </div>
 
@@ -380,6 +402,13 @@ function AdminQueue() {
                       )}
                       Start Work
                     </Button>
+                  </div>
+                )}
+
+                {row.status === "AWAITING_CITIZEN_APPROVAL" && (
+                  <div className="flex flex-col gap-3 rounded-lg border border-warning/40 bg-warning/5 p-4 sm:flex-row sm:items-center sm:justify-between">
+                    <div><p className="font-medium">Awaiting citizen approval</p><p className="text-xs text-muted-foreground">The case remains open. Resend an SMS OTP if the citizen needs a fresh code. The code is never shown to staff.</p></div>
+                    <Button disabled={busy === row.id} onClick={async () => { setBusy(row.id); try { await requestApproval({ data: { complaintId: row.id, authorityId: user.id } }); await citizen(row, "AWAITING_CITIZEN_APPROVAL", "A fresh approval OTP was sent to your registered mobile number."); toast.success("A fresh citizen approval OTP was sent."); refresh(); } catch (error) { toast.error(error instanceof Error ? error.message : "Could not resend approval OTP."); } finally { setBusy(null); } }}>Resend citizen OTP</Button>
                   </div>
                 )}
 
@@ -511,3 +540,7 @@ function AdminQueue() {
     </div>
   );
 }
+
+
+
+

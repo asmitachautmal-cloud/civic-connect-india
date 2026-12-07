@@ -1,27 +1,24 @@
-import { createFileRoute, Outlet, redirect } from "@tanstack/react-router";
-import { supabase } from "@/integrations/supabase/client";
+import { createFileRoute, Outlet, useRouterState } from "@tanstack/react-router";
+import { useEffect } from "react";
 import { AppShell } from "@/components/civic/AppShell";
+import { selectPortal } from "@/lib/portal";
 
+/** Shared application shell; prototype access is selected from the portal screen. */
 export const Route = createFileRoute("/_authenticated")({
   ssr: false,
-  beforeLoad: async () => {
-    if (typeof window === "undefined") {
-      return { user: null };
-    }
+  component: AuthenticatedLayout,
+});
 
-    try {
-      const { data, error } = await supabase.auth.getUser();
-      if (error || !data.user) throw redirect({ to: "/auth" });
-      return { user: data.user };
-    } catch (error) {
-      if (error instanceof Response) throw error;
-      console.error("[Auth] Authenticated route guard failed", error);
-      throw redirect({ to: "/auth" });
-    }
-  },
-  component: () => (
+function AuthenticatedLayout() {
+  const pathname = useRouterState({ select: (state) => state.location.pathname });
+
+  useEffect(() => {
+    selectPortal(pathname.startsWith("/admin") ? "ADMIN" : "CITIZEN");
+  }, [pathname]);
+
+  return (
     <AppShell>
       <Outlet />
     </AppShell>
-  ),
-});
+  );
+}

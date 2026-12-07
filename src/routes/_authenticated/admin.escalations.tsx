@@ -1,7 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { supabase } from "@/integrations/supabase/client";
-import { useAuth } from "@/lib/auth";
+import { useServerFn } from "@tanstack/react-start";
+import { listCivicRecords, processFieldVisitEscalations } from "@/lib/civic-data.functions";
 import { formatDateTime } from "@/lib/civic";
 
 export const Route = createFileRoute("/_authenticated/admin/escalations")({
@@ -19,27 +19,17 @@ export const Route = createFileRoute("/_authenticated/admin/escalations")({
 });
 
 function Escalations() {
-  const { isAdmin } = useAuth();
+  const readRecords = useServerFn(listCivicRecords);
+  const processFieldVisits = useServerFn(processFieldVisitEscalations);
   const query = useQuery({
     queryKey: ["escalations"],
-    enabled: isAdmin,
     queryFn: async () => {
-      const { data, error } = await supabase
-        .from("escalations")
-        .select("*, complaints(display_id, title)")
-        .order("created_at", { ascending: false });
-      if (error) throw new Error(error.message);
-      return data ?? [];
+      await processFieldVisits({ data: {} });
+      return readRecords({
+        data: { table: "escalations", orderBy: "created_at", ascending: false, include: ["complaints"] },
+      });
     },
   });
-
-  if (!isAdmin) {
-    return (
-      <div className="mx-auto max-w-xl px-4 py-16 text-center">
-        <h1 className="text-2xl font-bold">Municipal access only</h1>
-      </div>
-    );
-  }
 
   const rows = query.data ?? [];
 
@@ -70,3 +60,4 @@ function Escalations() {
     </div>
   );
 }
+

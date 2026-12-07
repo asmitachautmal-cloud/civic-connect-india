@@ -1,4 +1,4 @@
-import { supabase } from "@/integrations/supabase/client";
+import { readCivicFile, saveCivicFile } from "@/lib/civic-data.functions";
 
 export const MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
 export const ALLOWED_TYPES = ["image/jpeg", "image/png", "image/webp"];
@@ -47,31 +47,14 @@ export async function uploadImage(
   userId: string,
   blob: Blob,
 ): Promise<string> {
-  const path = `${userId}/${crypto.randomUUID()}.${bucket === "voice-notes" ? "webm" : "jpg"}`;
-  const { error } = await supabase.storage
-    .from(bucket)
-    .upload(path, blob, {
-      contentType: bucket === "voice-notes" ? "audio/webm" : "image/jpeg",
-      upsert: false,
-    });
-  if (error) throw new Error(error.message);
-  return `${bucket}/${path}`;
+  return saveCivicFile({
+    data: { bucket, userId, dataUrl: await blobToDataUrl(blob) },
+  });
 }
 
-const signedCache = new Map<string, string>();
-
-/** Stored value is `bucket/path`; buckets are private so we sign on read. */
+/** Evidence blobs are kept in the local SQLite database and returned as data URLs. */
 export async function resolveImageUrl(stored: string | null | undefined): Promise<string | null> {
   if (!stored) return null;
-  if (stored.startsWith("http")) return stored;
-  const cached = signedCache.get(stored);
-  if (cached) return cached;
-  const slash = stored.indexOf("/");
-  if (slash < 0) return null;
-  const bucket = stored.slice(0, slash);
-  const path = stored.slice(slash + 1);
-  const { data, error } = await supabase.storage.from(bucket).createSignedUrl(path, 60 * 60 * 24);
-  if (error || !data?.signedUrl) return null;
-  signedCache.set(stored, data.signedUrl);
-  return data.signedUrl;
+  if (stored.startsWith("http") || stored.startsWith("data:")) return stored;
+  return readCivicFile({ data: { path: stored } });
 }
