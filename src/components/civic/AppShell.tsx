@@ -2,11 +2,10 @@ import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Activity, Bell, ChevronRight, LogOut, Menu, ShieldCheck } from "lucide-react";
 import { useState, type ReactNode } from "react";
-import { useServerFn } from "@tanstack/react-start";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { useAuth } from "@/lib/auth";
-import { listCivicRecords } from "@/lib/civic-data.functions";
+import { useAuth, signOutEverywhere } from "@/lib/auth";
+import { supabase } from "@/integrations/supabase/client";
 import { Assistant } from "./Assistant";
 
 const citizenLinks = [
@@ -30,7 +29,6 @@ export function AppShell({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const [language, setLanguage] = useState<"en" | "hi" | "mr">("en");
-  const readRecords = useServerFn(listCivicRecords);
   const pathname = useRouterState({ select: (s) => s.location.pathname });
 
   const unread = useQuery({
@@ -38,10 +36,11 @@ export function AppShell({ children }: { children: ReactNode }) {
     enabled: Boolean(user),
     refetchInterval: 30_000,
     queryFn: async () => {
-      const rows = await readRecords({
-        data: { table: "notifications", filters: [{ column: "is_read", op: "eq", value: false }] },
-      });
-      return rows.length;
+      const { count } = await supabase
+        .from("notifications")
+        .select("id", { count: "exact", head: true })
+        .eq("is_read", false);
+      return count ?? 0;
     },
   });
 
@@ -49,9 +48,9 @@ export function AppShell({ children }: { children: ReactNode }) {
   // citizens never see admin destinations.
   const links = isAdmin ? adminLinks : citizenLinks;
 
-  function handlePortalChange() {
-    queryClient.clear();
-    void navigate({ to: "/", replace: true });
+  async function handleSignOut() {
+    await signOutEverywhere(queryClient);
+    void navigate({ to: isAdmin ? "/admin-login" : "/auth", replace: true });
   }
 
   return (
@@ -126,8 +125,8 @@ export function AppShell({ children }: { children: ReactNode }) {
                   <span className="block font-bold text-foreground">{fullName || user.email}</span>
                   <span>{isAdmin ? "Municipal operations" : "Citizen workspace"}</span>
                 </span>
-                <Button variant="ghost" size="sm" onClick={handlePortalChange}>
-                  <LogOut className="mr-1 h-4 w-4" /> Change portal
+                <Button variant="ghost" size="sm" onClick={handleSignOut}>
+                  <LogOut className="mr-1 h-4 w-4" /> Sign out
                 </Button>
               </>
             ) : (

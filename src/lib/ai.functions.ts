@@ -69,15 +69,14 @@ function parseDataUrl(dataUrl: string): { mimeType: string; base64Data: string }
   return { mimeType: matches[1], base64Data: matches[2] };
 }
 
-async function callGemini(
+ async function callGemini(
   parts: GeminiPart[],
   systemInstruction: string,
   jsonMode: boolean,
+  timeoutMs?: number,
 ): Promise<string> {
-  const apiKey = process.env["GEMINI_API_KEY"];
-  if (!apiKey || apiKey === "your_gemini_api_key_here") {
-    throw new Error("GEMINI_API_KEY is missing or still contains the placeholder value.");
-  }
+  const apiKey = process.env["GEMINI_API_KEY"] || process.env["VITE_GEMINI_API_KEY"];
+  if (!apiKey) throw new Error("GEMINI_API_KEY is not configured on the server.");
 
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent?key=${apiKey}`;
 
@@ -100,11 +99,11 @@ async function callGemini(
   }
 
   const response = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(payload),
+  signal: timeoutMs ? AbortSignal.timeout(timeoutMs) : undefined,
+});
   if (!response.ok) {
     const body = await response.text();
     if (response.status === 429)
@@ -136,7 +135,6 @@ export type IssueAnalysis = {
   severity: string;
   risk: string;
   description: string;
-  visual_details: string;
   suggested_department: string;
   confidence: string;
   is_civic_issue: boolean;
@@ -251,11 +249,11 @@ export const analyzeIssueImage = createServerFn({ method: "POST" })
 
     const systemInstruction =
       "You are a municipal civic-infrastructure inspector. Look at the photo and report only what is actually visible. " +
-      "Respond with strict JSON matching: {issue_type, category, severity, risk, description, visual_details, suggested_department, confidence, is_civic_issue, vision_match, synthetic_or_manipulated_signal}. " +
+      "Respond with strict JSON matching: {issue_type, category, severity, risk, description, suggested_department, confidence, is_civic_issue, vision_match, synthetic_or_manipulated_signal}. " +
       "category must be one of POTHOLE, GARBAGE, DRAINAGE, WATER, STREETLIGHT, FOOTPATH, MANHOLE, FALLEN_TREE, OTHER. " +
-      "severity and risk must each be one of LOW, MEDIUM, HIGH, CRITICAL; severity describes the issue magnitude and risk describes urgency. confidence must be LOW, MEDIUM or HIGH. " +
+      "severity must be one of LOW, MEDIUM, HIGH, CRITICAL. confidence must be LOW, MEDIUM or HIGH. " +
       "suggested_department must be one of Road Maintenance, Waste Management, Water Supply, Drainage Department, Electrical, Garden / Disaster Response. " +
-      "description is a detailed, factual complaint description. visual_details lists useful visible details such as size, extent, obstructions, leakage, debris, or nearby infrastructure; use only details visible in the photo. " +
+      "description is one or two factual sentences a citizen could file as a complaint. " +
       "is_civic_issue is false when the photo shows no civic infrastructure problem. " +
       "vision_match must be MATCH, UNCERTAIN or MISMATCH based only on whether the image supports the supplied claim. " +
       "synthetic_or_manipulated_signal must be LOW, MEDIUM or HIGH and represents visual anomalies only, never a definitive determination that an image is generated or manipulated.";
@@ -363,7 +361,9 @@ export const assessEmergency = createServerFn({ method: "POST" })
       { inline_data: { mime_type: mimeType, data: base64Data } },
     ];
 
-    const parsed = parseJson<EmergencyAssessment>(await callGemini(parts, systemInstruction, true));
+    const parsed = parseJson<EmergencyAssessment>(
+  await callGemini(parts, systemInstruction, true, 15000),
+);
     const risk = ["LOW", "MEDIUM", "HIGH", "CRITICAL"].includes(String(parsed.risk).toUpperCase())
       ? String(parsed.risk).toUpperCase()
       : "LOW";

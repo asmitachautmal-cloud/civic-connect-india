@@ -1,7 +1,7 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { useQuery } from "@tanstack/react-query";
-import { useServerFn } from "@tanstack/react-start";
-import { listCivicRecords } from "@/lib/civic-data.functions";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect } from "react";
+import { supabase } from "@/integrations/supabase/client";
 import { CivicMap, type Hotspot } from "@/components/civic/CivicMap";
 import { ACTIVE_STATUSES, type Severity, type Status } from "@/lib/civic";
 import { computePriority } from "@/lib/priority";
@@ -28,16 +28,30 @@ export const Route = createFileRoute("/_authenticated/map")({
 
 function MapPage() {
   const navigate = useNavigate();
-  const readRecords = useServerFn(listCivicRecords);
+  const queryClient = useQueryClient();
   const query = useQuery({
     queryKey: ["map-complaints"],
-    refetchInterval: 5_000,
     queryFn: async () => {
-      return readRecords({ data: { table: "complaints", limit: 500 } });
+      const { data, error } = await supabase.from("complaints").select("*").limit(500);
+      if (error) throw new Error(error.message);
+      return data ?? [];
     },
   });
 
   const rows = query.data ?? [];
+  useEffect(() => {
+    const channel = supabase
+      .channel("map-complaint-sync")
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "complaints" },
+        () => void queryClient.invalidateQueries({ queryKey: ["map-complaints"] }),
+      )
+      .subscribe();
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  }, [queryClient]);
   const points = rows.map((row) => ({
     id: row.id,
     lat: row.latitude,
@@ -49,12 +63,10 @@ function MapPage() {
     priority: computePriority({
       severity: row.severity as Severity,
       category: row.category,
-      risk: row.emergency_assessment?.risk,
       address: row.address,
       description: row.description,
       supportCount: row.support_count,
       createdAt: row.created_at,
-      reopenCount: row.reopen_count,
     }).score,
   }));
 

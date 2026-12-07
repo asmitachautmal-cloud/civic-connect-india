@@ -1,14 +1,12 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { useServerFn } from "@tanstack/react-start";
 import { useAuth } from "@/lib/auth";
-import { listCivicRecords } from "@/lib/civic-data.functions";
+import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { StatusBadge, SeverityBadge, PriorityPill } from "@/components/civic/badges";
 import { StoredImage } from "@/components/civic/StoredImage";
 import { formatDate, type Severity, type Status } from "@/lib/civic";
 import { computePriority } from "@/lib/priority";
-import { CityHealthScore } from "@/components/civic/CityHealthScore";
 
 export const Route = createFileRoute("/_authenticated/dashboard")({
   head: () => ({
@@ -29,28 +27,19 @@ export const Route = createFileRoute("/_authenticated/dashboard")({
 
 function Dashboard() {
   const { user, fullName } = useAuth();
-  const readRecords = useServerFn(listCivicRecords);
 
   const reports = useQuery({
     queryKey: ["my-reports", user?.id],
     enabled: Boolean(user),
     queryFn: async () => {
-      return readRecords({
-        data: {
-          table: "complaints",
-          filters: [{ column: "user_id", op: "eq", value: user!.id }],
-          orderBy: "created_at",
-          ascending: false,
-          include: ["complaint_images"],
-        },
-      });
+      const { data, error } = await supabase
+        .from("complaints")
+        .select("*, complaint_images(image_url, kind)")
+        .eq("user_id", user!.id)
+        .order("created_at", { ascending: false });
+      if (error) throw new Error(error.message);
+      return data ?? [];
     },
-  });
-
-  const cityReports = useQuery({
-    queryKey: ["city-health-reports"],
-    queryFn: async () => readRecords({ data: { table: "complaints" } }),
-    refetchInterval: 30_000,
   });
 
   const rows = reports.data ?? [];
@@ -87,8 +76,6 @@ function Dashboard() {
         ))}
       </div>
 
-      <CityHealthScore reports={cityReports.data ?? []} />
-
       <div className="mt-8 space-y-4">
         {reports.isLoading ? <p className="text-sm text-muted-foreground">Loading…</p> : null}
         {!reports.isLoading && rows.length === 0 ? (
@@ -107,12 +94,10 @@ function Dashboard() {
           const priority = computePriority({
             severity: row.severity as Severity,
             category: row.category,
-            risk: row.emergency_assessment?.risk,
             address: row.address,
             description: row.description,
             supportCount: row.support_count,
             createdAt: row.created_at,
-            reopenCount: row.reopen_count,
           });
           const image = row.complaint_images?.find((i) => i.kind === "BEFORE")?.image_url;
           return (

@@ -1,12 +1,10 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useServerFn } from "@tanstack/react-start";
 import { Award, Bus, CheckCircle2, GraduationCap, Leaf, Ticket, Train } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { civicRewardsAction } from "@/lib/civic-data.functions";
+import { supabase } from "@/integrations/supabase/client";
 import { formatDateTime } from "@/lib/civic";
-import { useAuth } from "@/lib/auth";
 
 export const Route = createFileRoute("/_authenticated/rewards")({
   head: () => ({ meta: [{ title: "Civic Rewards — CivicPulse AI" }] }),
@@ -32,6 +30,13 @@ type Redemption = {
   confirmation_code: string;
   created_at: string;
 };
+const civicDb = supabase as unknown as {
+  rpc: (
+    name: string,
+    args?: Record<string, unknown>,
+  ) => Promise<{ data: unknown; error: { message: string } | null }>;
+};
+
 const rewards = [
   {
     code: "BUS50",
@@ -72,38 +77,31 @@ const rewards = [
 
 function RewardsPage() {
   const client = useQueryClient();
-  const { user } = useAuth();
-  const rewardsAction = useServerFn(civicRewardsAction);
   const summary = useQuery({
     queryKey: ["civic-rewards"],
     queryFn: async () => {
-      return rewardsAction({
-        data: { action: "summary", input: { user_id: user.id } },
-      }) as Promise<RewardData>;
+      const { data, error } = await civicDb.rpc("get_civic_rewards");
+      if (error) throw new Error(error.message);
+      return data as RewardData;
     },
   });
   const data = summary.data ?? { points: 0, monthly_earned: 0, history: [], redemptions: [] };
 
   async function redeem(reward: (typeof rewards)[number]) {
-    try {
-      const result = await rewardsAction({
-        data: {
-          action: "redeem",
-          input: {
-            user_id: user.id,
-            reward_code: reward.code,
-            reward_name: reward.name,
-            points_cost: reward.cost,
-          },
-        },
-      }) as { confirmation_code?: string };
-      toast.success(
-        `Redemption confirmed${result.confirmation_code ? ` · ${result.confirmation_code}` : ""}`,
-      );
-      void client.invalidateQueries({ queryKey: ["civic-rewards"] });
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Reward redemption failed.");
+    const { data: result, error } = await civicDb.rpc("redeem_civic_reward", {
+      _reward_code: reward.code,
+      _reward_name: reward.name,
+      _points_cost: reward.cost,
+    });
+    if (error) {
+      toast.error(error.message);
+      return;
     }
+    const row = Array.isArray(result) ? result[0] : result;
+    toast.success(
+      `Redemption confirmed${row?.confirmation_code ? ` · ${row.confirmation_code}` : ""}`,
+    );
+    void client.invalidateQueries({ queryKey: ["civic-rewards"] });
   }
 
   return (

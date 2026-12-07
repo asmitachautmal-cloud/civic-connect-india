@@ -10,7 +10,6 @@ import {
 } from "lucide-react";
 import { motion, type Variants } from "framer-motion";
 import { Button } from "@/components/ui/button";
-import { selectPortal } from "@/lib/auth";
 
 export const Route = createFileRoute("/")({ component: Index });
 
@@ -116,14 +115,6 @@ function Index() {
             Report what you see, follow its progress, and help verify a real resolution — in one
             clear, immutable civic record for the nation.
           </motion.p>
-          <motion.p
-            variants={itemVariants}
-            className="mx-auto mt-4 max-w-3xl text-sm leading-relaxed text-muted-foreground sm:text-base"
-          >
-            AI City Health Score transforms individual civic complaints into a measurable
-            neighbourhood health indicator, helping citizens and authorities understand and
-            improve the overall condition of their area.
-          </motion.p>
         </motion.div>
 
         <motion.div
@@ -135,8 +126,7 @@ function Index() {
           {/* Citizen Card - Saffron Theme */}
           <motion.div variants={itemVariants} className="h-full">
             <Link
-              to="/dashboard"
-              onClick={() => selectPortal("CITIZEN")}
+              to="/auth"
               className="group relative flex h-full flex-col overflow-hidden rounded-3xl border border-border/50 bg-card p-8 shadow-sm transition-all hover:-translate-y-1.5 hover:border-[#FF9933]/40 hover:shadow-xl hover:shadow-[#FF9933]/5"
             >
               <div className="flex-1">
@@ -166,8 +156,7 @@ function Index() {
           {/* Authority Card - Green Theme */}
           <motion.div variants={itemVariants} className="h-full">
             <Link
-              to="/admin/queue"
-              onClick={() => selectPortal("ADMIN")}
+              to="/admin-login"
               className="group relative flex h-full flex-col overflow-hidden rounded-3xl bg-foreground p-8 text-background shadow-lg transition-all hover:-translate-y-1.5 hover:shadow-2xl hover:shadow-[#138808]/20"
             >
               <div className="absolute inset-0 bg-gradient-to-br from-[#138808]/10 to-transparent opacity-0 transition-opacity group-hover:opacity-100" />
@@ -210,7 +199,15 @@ function Index() {
               <ShieldCheck className="h-4 w-4 text-[#FF9933]" />
               Independent non-governmental service
             </span>
-            <span className="text-xs text-muted-foreground">Choose a portal to continue without an account.</span>
+            <Button
+              asChild
+              variant="link"
+              className="h-auto p-0 font-medium text-foreground hover:no-underline"
+            >
+              <Link to="/auth" className="flex items-center gap-1">
+                Already have an account? Sign in <ArrowRight className="h-3 w-3" />
+              </Link>
+            </Button>
           </div>
         </motion.div>
       </section>

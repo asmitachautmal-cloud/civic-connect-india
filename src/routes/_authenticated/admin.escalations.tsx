@@ -1,7 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { useServerFn } from "@tanstack/react-start";
-import { listCivicRecords } from "@/lib/civic-data.functions";
+import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/lib/auth";
 import { formatDateTime } from "@/lib/civic";
 
@@ -21,14 +20,16 @@ export const Route = createFileRoute("/_authenticated/admin/escalations")({
 
 function Escalations() {
   const { isAdmin } = useAuth();
-  const readRecords = useServerFn(listCivicRecords);
   const query = useQuery({
     queryKey: ["escalations"],
     enabled: isAdmin,
     queryFn: async () => {
-      return readRecords({
-        data: { table: "escalations", orderBy: "created_at", ascending: false, include: ["complaints"] },
-      });
+      const { data, error } = await supabase
+        .from("escalations")
+        .select("*, complaints(display_id, title)")
+        .order("created_at", { ascending: false });
+      if (error) throw new Error(error.message);
+      return data ?? [];
     },
   });
 

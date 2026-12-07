@@ -53,7 +53,6 @@ export function computePriority(input: PriorityInput): PriorityResult {
   const riskText = `${input.risk ?? ""} ${input.description ?? ""}`.toLowerCase();
   let safetyPoints = 0;
   if (HIGH_RISK_CATEGORIES.includes(input.category)) safetyPoints += 8;
-  if (/high|critical/.test((input.risk ?? "").toLowerCase())) safetyPoints += 7;
   if (/safety|injur|accident|danger|hazard|electric|fall/.test(riskText)) safetyPoints += 7;
   if (safetyPoints > 0) {
     breakdown.push({ label: "Public safety risk identified", points: Math.min(safetyPoints, 15) });

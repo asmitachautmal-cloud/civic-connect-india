@@ -7,41 +7,6 @@ export type ImageMetadata = {
   longitude?: number;
 };
 
-export type AuthenticityAssessment = {
-  assessment: "Likely Genuine" | "Potentially AI-Generated" | "Potentially Manipulated" | "Previously Submitted" | "Unrelated Evidence" | "Inconclusive";
-  method: "local metadata and perceptual hash checks";
-  explanation: string;
-  metadataAvailable: boolean;
-  duplicateMatches: Array<{ complaintId: string; similarity: number }>;
-  issueRelevance: "not assessed" | "matches complaint" | "possible mismatch";
-  confidence?: number;
-};
-
-/**
- * Local prototype checks only. No reliable AI-image or manipulation model is
- * bundled, so those assessments remain inconclusive instead of being guessed.
- */
-export async function assessImageAuthenticity(input: {
-  imageDataUrl: string;
-  metadata: ImageMetadata;
-  candidates: Array<{ complaintId: string; imageUrl: string }>;
-}): Promise<AuthenticityAssessment> {
-  const best = await findSimilarImage(input.imageDataUrl, input.candidates);
-  const duplicateMatches = best.matchedComplaintId && best.similarity >= 90
-    ? [{ complaintId: best.matchedComplaintId, similarity: best.similarity }]
-    : [];
-  return {
-    assessment: duplicateMatches.length ? "Previously Submitted" : "Inconclusive",
-    method: "local metadata and perceptual hash checks",
-    explanation: duplicateMatches.length
-      ? "A visually similar image was found in earlier civic evidence. Please add context; this does not automatically reject the complaint."
-      : "Local checks cannot determine whether this image was AI-generated or manipulated. No reliable image-forensics model is installed.",
-    metadataAvailable: input.metadata.available,
-    duplicateMatches,
-    issueRelevance: "not assessed",
-  };
-}
-
 /** Reads the small subset of JPEG EXIF needed for location consistency checks. */
 export async function readImageMetadata(file: File): Promise<ImageMetadata> {
   if (file.type !== "image/jpeg") return { available: false };

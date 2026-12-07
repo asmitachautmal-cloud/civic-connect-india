@@ -26,11 +26,7 @@ import {
 } from "@/components/ui/select";
 import { StatusBadge, SeverityBadge, PriorityPill } from "@/components/civic/badges";
 import { StoredImage } from "@/components/civic/StoredImage";
-import {
-  createCivicRecords,
-  listCivicRecords,
-  updateCivicRecords,
-} from "@/lib/civic-data.functions";
+import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/lib/auth";
 import { assessResolution } from "@/lib/ai.functions";
 import { computePriority } from "@/lib/priority";
@@ -45,9 +41,6 @@ function AdminQueue() {
   const { isAdmin, user } = useAuth();
   const client = useQueryClient();
   const assess = useServerFn(assessResolution);
-  const readRecords = useServerFn(listCivicRecords);
-  const createRecords = useServerFn(createCivicRecords);
-  const updateRecords = useServerFn(updateCivicRecords);
 
   const [busy, setBusy] = useState<string | null>(null);
   const [department, setDepartment] = useState<Record<string, string>>({});
@@ -58,13 +51,12 @@ function AdminQueue() {
     queryKey: ["admin-queue"],
     enabled: isAdmin,
     queryFn: async () => {
-      return readRecords({
-        data: {
-          table: "complaints",
-          filters: [{ column: "status", op: "neq", value: "RESOLVED" }],
-          include: ["complaint_images", "ai_analyses"],
-        },
-      });
+      const { data, error } = await supabase
+        .from("complaints")
+        .select("*, complaint_images(image_url, kind), ai_analyses(kind, risk, raw)")
+        .neq("status", "RESOLVED");
+      if (error) throw new Error(error.message);
+      return data ?? [];
     },
   });
 
@@ -72,7 +64,9 @@ function AdminQueue() {
     queryKey: ["departments"],
     enabled: isAdmin,
     queryFn: async () => {
-      return readRecords({ data: { table: "departments", orderBy: "name" } });
+      const { data, error } = await supabase.from("departments").select("id,name").order("name");
+      if (error) throw new Error(error.message);
+      return data ?? [];
     },
   });
 
@@ -82,38 +76,30 @@ function AdminQueue() {
       priority: computePriority({
         severity: row.severity as Severity,
         category: row.category,
-        risk: row.emergency_assessment?.risk,
         address: row.address,
         description: row.description,
         supportCount: row.support_count,
         createdAt: row.created_at,
-        reopenCount: row.reopen_count,
-      }),
+      }).score,
     }))
-    .sort((a, b) => b.priority.score - a.priority.score);
+    .sort((a, b) => b.priority - a.priority);
 
   const refresh = () => void client.invalidateQueries({ queryKey: ["admin-queue"] });
 
   async function citizen(row: (typeof rows)[number]["row"], event: string, body: string) {
-    await createRecords({
-      data: {
-        table: "notifications",
-        values: {
-          user_id: row.user_id,
-          complaint_id: row.id,
-          event,
-          title: `${row.display_id}: ${body}`,
-          body,
-          is_read: false,
-        },
-      },
+    const { error } = await supabase.from("notifications").insert({
+      user_id: row.user_id,
+      complaint_id: row.id,
+      event,
+      title: `${row.display_id}: ${body}`,
+      body,
     });
+    if (error) throw new Error(error.message);
   }
 
   async function statusUpdate(row: (typeof rows)[number]["row"], value: Status, body: string) {
-    await updateRecords({
-      data: { table: "complaints", filters: [{ column: "id", op: "eq", value: row.id }], values: { status: value } },
-    });
+    const { error } = await supabase.from("complaints").update({ status: value }).eq("id", row.id);
+    if (error) throw new Error(error.message);
     await citizen(row, value, body);
   }
 
@@ -126,24 +112,22 @@ function AdminQueue() {
     const selected = (departments.data ?? []).find((d) => d.id === id);
     setBusy(row.id);
     try {
-      await updateRecords({
-        data: {
-          table: "complaints",
-          filters: [{ column: "id", op: "eq", value: row.id }],
-          values: { department_id: id, suggested_department: selected?.name ?? row.suggested_department },
-        },
+      let r = await supabase
+        .from("complaints")
+        .update({
+          department_id: id,
+          suggested_department: selected?.name ?? row.suggested_department,
+        })
+        .eq("id", row.id);
+      if (r.error) throw new Error(r.error.message);
+
+      r = await supabase.from("assignments").insert({
+        complaint_id: row.id,
+        department_id: id,
+        assigned_by: user.id,
+        note: `Assigned to ${selected?.name ?? "department"}`,
       });
-      await createRecords({
-        data: {
-          table: "assignments",
-          values: {
-            complaint_id: row.id,
-            department_id: id,
-            assigned_by: user.id,
-            note: `Assigned to ${selected?.name ?? "department"}`,
-          },
-        },
-      });
+      if (r.error) throw new Error(r.error.message);
 
       await statusUpdate(row, "ASSIGNED", `Assigned to ${selected?.name ?? "the department"}.`);
       toast.success("Department assigned successfully.");
@@ -178,9 +162,10 @@ function AdminQueue() {
     setBusy(row.id);
     try {
       const path = await uploadImage("complaint-images", user.id, await compressImage(file));
-      await createRecords({
-        data: { table: "complaint_images", values: { complaint_id: row.id, image_url: path, kind: "PROGRESS", uploaded_by: user.id } },
-      });
+      const { error } = await supabase
+        .from("complaint_images")
+        .insert({ complaint_id: row.id, image_url: path, kind: "PROGRESS", uploaded_by: user.id });
+      if (error) throw new Error(error.message);
       await citizen(row, "WORK_PROGRESS", "The department added a work-progress photo.");
       toast.success("Progress evidence saved.");
       refresh();
@@ -218,21 +203,17 @@ function AdminQueue() {
       const verdict = await assess({
         data: { beforeDataUrl: beforeData, afterDataUrl: afterData, issueTitle: row.title },
       });
-      await createRecords({
-        data: {
-          table: "resolution_evidence",
-          values: {
-            complaint_id: row.id,
-            before_image_url: beforePath,
-            after_image_url: afterPath,
-            submitted_by: user.id,
-            notes: notes[row.id] ?? "",
-            ai_assessment: verdict.assessment,
-            ai_reason: verdict.reason,
-            ai_confidence: verdict.confidence_label,
-          },
-        },
+      const { error } = await supabase.from("resolution_evidence").insert({
+        complaint_id: row.id,
+        before_image_url: beforePath,
+        after_image_url: afterPath,
+        submitted_by: user.id,
+        notes: notes[row.id] ?? "",
+        ai_assessment: verdict.assessment,
+        ai_reason: verdict.reason,
+        ai_confidence: verdict.confidence_label,
       });
+      if (error) throw new Error(error.message);
       await statusUpdate(
         row,
         "CITIZEN_VERIFICATION",
@@ -268,7 +249,7 @@ function AdminQueue() {
           </p>
           <h1 className="page-title mt-1">Action Queue</h1>
           <p className="mt-2 text-sm text-muted-foreground">
-            {rows.length} active {rows.length === 1 ? "report" : "reports"}, sorted by priority including severity, safety, community support and wait time.
+            {rows.length} active {rows.length === 1 ? "report" : "reports"}, sorted by AI priority.
           </p>
         </div>
       </div>
@@ -296,8 +277,6 @@ function AdminQueue() {
                   reasons?: string[];
                   requires_authority_review?: boolean;
                 };
-                image_authenticity?: { assessment?: string; explanation?: string };
-                duplicate_signal?: { similarity?: number; matchedComplaintId?: string };
               }
             | undefined;
           const reportIntegrity = integrity?.report_integrity;
@@ -305,7 +284,7 @@ function AdminQueue() {
           return (
             <article
               key={row.id}
-              className={`overflow-hidden rounded-xl border bg-card shadow-sm transition-shadow hover:shadow-md ${Number(row.support_count ?? 0) >= 5 ? "border-primary/50 ring-1 ring-primary/15" : ""}`}
+              className="overflow-hidden rounded-xl border bg-card shadow-sm transition-shadow hover:shadow-md"
             >
               {/* Header Info */}
               <div className="flex flex-col gap-4 p-5 sm:flex-row sm:items-start">
@@ -319,12 +298,9 @@ function AdminQueue() {
                     <span className="rounded bg-muted px-2 py-0.5 font-mono text-xs font-semibold text-muted-foreground">
                       {row.display_id}
                     </span>
-                    <PriorityPill score={priority.score} />
+                    <PriorityPill score={priority} />
                     <StatusBadge status={row.status as Status} />
                     <SeverityBadge severity={row.severity as Severity} />
-                    <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${Number(row.support_count ?? 0) >= 5 ? "bg-primary/10 text-primary" : "bg-muted text-muted-foreground"}`}>
-                      {row.support_count ?? 0} community supporters
-                    </span>
                   </div>
                   <Link
                     to="/complaint/$id"
@@ -343,24 +319,9 @@ function AdminQueue() {
                       {reportIntegrity.requires_authority_review
                         ? " · Authority review required"
                         : ""}
-                      {reportIntegrity.reasons?.length ? ` · ${reportIntegrity.reasons.join(" · ")}` : ""}
+                      {reportIntegrity.reasons?.[0] ? ` · ${reportIntegrity.reasons[0]}` : ""}
                     </div>
                   ) : null}
-                  {integrity?.image_authenticity ? (
-                    <div className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
-                      <strong>Image authenticity: {integrity.image_authenticity.assessment ?? "Inconclusive"}</strong>
-                      {integrity.image_authenticity.explanation ? ` · ${integrity.image_authenticity.explanation}` : ""}
-                    </div>
-                  ) : null}
-                  {integrity?.duplicate_signal && (integrity.duplicate_signal.similarity ?? 0) >= 85 ? (
-                    <div className="rounded-md border border-warning/50 bg-warning/10 px-3 py-2 text-xs">
-                      <strong>Possible duplicate evidence: {integrity.duplicate_signal.similarity}% image similarity</strong>
-                      {integrity.duplicate_signal.matchedComplaintId ? ` · matched report ${integrity.duplicate_signal.matchedComplaintId}` : ""}
-                    </div>
-                  ) : null}
-                  <div className="rounded-md bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
-                    Priority factors: {priority.breakdown.map((factor) => `${factor.label} (+${factor.points})`).join(" · ")}
-                  </div>
                 </div>
               </div>
 

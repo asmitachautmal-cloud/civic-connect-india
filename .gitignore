@@ -1,58 +1,32 @@
-# Secrets and environment files
+# Logs
 .env
-.env.*
-!.env.example
-.dev.vars
-*.pem
-*.key
-/secrets/
-
-# Dependencies and generated build output
-node_modules/
-dist/
-dist-ssr/
-.output/
-.vinxi/
-.tanstack/**
-.nitro/
-.vercel/output/
-coverage/
-test-results/
-playwright-report/
-
-# Local CivicSync data (SQLite and related database files)
-/data/*.sqlite
-/data/*.sqlite-*
-/data/*.db
-/data/*.db-*
-*.sqlite
-*.sqlite-*
-*.sqlite3
-*.db
-*.db-*
-
-# Logs and temporary files
-logs/
+logs
 *.log
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
 lerna-debug.log*
-*.tmp
-*.temp
+
+node_modules
+dist
+dist-ssr
+.output
+.vinxi
+.tanstack/**
+.nitro
+.vercel/output
 *.local
-.tmp/
 
 # Wrangler / Cloudflare
 .wrangler/
+.dev.vars
 
-# Editor and operating system files
+# Editor directories and files
 .vscode/*
 !.vscode/extensions.json
-.idea/
+.idea
 .DS_Store
-Thumbs.db
 *.suo
 *.ntvs*
 *.njsproj

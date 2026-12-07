@@ -1,8 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useServerFn } from "@tanstack/react-start";
 import { Button } from "@/components/ui/button";
-import { listCivicRecords, updateCivicRecords } from "@/lib/civic-data.functions";
+import { supabase } from "@/integrations/supabase/client";
 import { formatDateTime } from "@/lib/civic";
 
 export const Route = createFileRoute("/_authenticated/notifications")({
@@ -21,19 +20,20 @@ export const Route = createFileRoute("/_authenticated/notifications")({
 
 function Notifications() {
   const queryClient = useQueryClient();
-  const readRecords = useServerFn(listCivicRecords);
-  const updateRecords = useServerFn(updateCivicRecords);
   const query = useQuery({
     queryKey: ["notifications"],
     queryFn: async () => {
-      return readRecords({ data: { table: "notifications", orderBy: "created_at", ascending: false } });
+      const { data, error } = await supabase
+        .from("notifications")
+        .select("*")
+        .order("created_at", { ascending: false });
+      if (error) throw new Error(error.message);
+      return data ?? [];
     },
   });
 
   async function markAllRead() {
-    await updateRecords({
-      data: { table: "notifications", filters: [{ column: "is_read", op: "eq", value: false }], values: { is_read: true } },
-    });
+    await supabase.from("notifications").update({ is_read: true }).eq("is_read", false);
     void queryClient.invalidateQueries();
   }
 

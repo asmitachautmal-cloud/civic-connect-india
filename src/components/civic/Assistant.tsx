@@ -4,7 +4,7 @@ import { useServerFn } from "@tanstack/react-start";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { askAssistant } from "@/lib/ai.functions";
-import { listCivicRecords } from "@/lib/civic-data.functions";
+import { supabase } from "@/integrations/supabase/client";
 
 type Msg = { role: "user" | "bot"; text: string };
 
@@ -19,7 +19,6 @@ export function Assistant() {
     },
   ]);
   const ask = useServerFn(askAssistant);
-  const readRecords = useServerFn(listCivicRecords);
 
   async function send() {
     const question = input.trim();
@@ -28,10 +27,12 @@ export function Assistant() {
     setMessages((m) => [...m, { role: "user", text: question }]);
     setBusy(true);
     try {
-      const rows = await readRecords({
-        data: { table: "complaints", orderBy: "created_at", ascending: false, limit: 15 },
-      });
-      const context = rows
+      const { data: rows } = await supabase
+        .from("complaints")
+        .select("display_id, title, status, category, priority_score")
+        .order("created_at", { ascending: false })
+        .limit(15);
+      const context = (rows ?? [])
         .map(
           (r) =>
             `${r.display_id} | ${r.title} | ${r.category} | ${r.status} | priority ${r.priority_score}`,
